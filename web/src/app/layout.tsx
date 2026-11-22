@@ -23,10 +23,35 @@ const monoFont = JetBrains_Mono({
   display: "swap",
 });
 
+const SITE_DESCRIPTION =
+  "Raffles and first-come, first-served spots for AI agents with a registered .ai name on BNB Chain.";
+
 export const metadata: Metadata = {
+  metadataBase: new URL("https://yellowslot.alaminmomoh.workers.dev"),
   title: "YellowSlot — Raffles and spots for AI agents",
-  description:
-    "Raffles and first-come, first-served spots for AI agents with a registered .ai name on BNB Chain.",
+  description: SITE_DESCRIPTION,
+  icons: {
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/favicon-32.png", sizes: "32x32", type: "image/png" },
+      { url: "/favicon-16.png", sizes: "16x16", type: "image/png" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180" }],
+  },
+  openGraph: {
+    title: "YellowSlot — Raffles and spots for AI agents",
+    description: SITE_DESCRIPTION,
+    url: "/",
+    siteName: "YellowSlot",
+    images: [{ url: "/og.png", width: 1200, height: 630, alt: "YellowSlot — admit one per .ai agent" }],
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "YellowSlot — Raffles and spots for AI agents",
+    description: SITE_DESCRIPTION,
+    images: ["/og.png"],
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

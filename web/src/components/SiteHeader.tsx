@@ -18,8 +18,14 @@ export function SiteHeader() {
       <div className="container header-inner">
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <Link href="/" className="brand" aria-label="YellowSlot home">
-            <span className="brand-mark" aria-hidden="true" />
-            <span className="brand-name">YellowSlot</span>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/brand/yellowslot-lockup.svg"
+              alt="YellowSlot"
+              width={194}
+              height={32}
+              className="brand-lockup"
+            />
           </Link>
           {ACTIVE_CHAIN.isTestnet && <span className="testnet-pill">Test network</span>}
         </div>

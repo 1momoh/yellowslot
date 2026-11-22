@@ -157,40 +157,23 @@ summary:focus-visible,
   min-height: 44px;
 }
 
-.brand-mark {
-  width: 24px;
-  height: 16px;
-  background: var(--yellow);
-  position: relative;
-  display: inline-block;
+.brand-lockup {
+  display: block;
+  height: 30px;
+  width: auto;
   flex-shrink: 0;
+  transition: transform 140ms ease;
 }
 
-.brand-mark::before,
-.brand-mark::after {
-  content: "";
-  position: absolute;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--bg-carbon);
-  top: 5px;
+.brand:hover .brand-lockup,
+.brand:focus-visible .brand-lockup {
+  transform: translateY(-1px);
 }
 
-.brand-mark::before {
-  left: -3px;
-}
-
-.brand-mark::after {
-  right: -3px;
-}
-
-.brand-name {
-  font-family: var(--font-display), sans-serif;
-  font-size: 28px;
-  font-weight: 800;
-  letter-spacing: 0.02em;
-  line-height: 1;
+@media (max-width: 420px) {
+  .brand-lockup {
+    height: 24px;
+  }
 }
 
 .testnet-pill {
