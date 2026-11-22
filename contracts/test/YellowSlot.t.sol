@@ -42,7 +42,7 @@ contract YellowSlotColdGasTest is Test {
     function setUp() public {
         registry = new MockAgentRegistry();
         vrfCoordinator = new VRFCoordinatorV2_5MockHarness(0.0001 ether, 1 gwei, 0.01 ether);
-        vrfCoordinator.setProvingKey(KEY_HASH, true, 100 gwei);
+        vrfCoordinator.setProvingKey(KEY_HASH, true, 10 gwei);
 
         ys = new YellowSlot(
             address(registry),
@@ -122,7 +122,7 @@ contract YellowSlotTest is Test {
     function setUp() public {
         registry = new MockAgentRegistry();
         vrfCoordinator = new VRFCoordinatorV2_5MockHarness(MOCK_BASE_FEE, MOCK_GAS_PRICE, MOCK_WEI_PER_UNIT_LINK);
-        vrfCoordinator.setProvingKey(KEY_HASH, true, 100 gwei);
+        vrfCoordinator.setProvingKey(KEY_HASH, true, 10 gwei);
         usdt = new MockERC20("Tether USD", "USDT");
         feeToken = new FeeOnTransferERC20();
 
@@ -610,9 +610,9 @@ contract YellowSlotTest is Test {
     // -------------------------------------------------------------------------
 
     function test_InsufficientSubBalanceThenTopUpDrawThenFulfill() public {
-        // Deploy a coordinator whose base fee exceeds MIN_DRAW_FEE
+        // Deploy a coordinator whose base fee exceeds MIN_DRAW_FEE (low laneMaxGas so quote < 0.001 ether)
         VRFCoordinatorV2_5MockHarness expensiveVrf = new VRFCoordinatorV2_5MockHarness(0.01 ether, 1 gwei, 0.01 ether);
-        expensiveVrf.setProvingKey(KEY_HASH, true, 100 gwei);
+        expensiveVrf.setProvingKey(KEY_HASH, true, 1 gwei);
         YellowSlot localYs = new YellowSlot(
             address(registry),
             address(expensiveVrf),
@@ -1343,41 +1343,64 @@ contract YellowSlotTest is Test {
     }
 
     // -------------------------------------------------------------------------
-    // YS3-01: Request-Time Funding Guard, Estimate Views & Rerequest Guard
+    // YS3-01 / YS4-01 / YS4-02 / YS4-03: Transaction-Independent Worst-Case Quote
     // -------------------------------------------------------------------------
 
-    function test_EstimateDrawCostAndDrawFundingStatus() public {
+    function test_RequiredDrawBalanceCurrentDepositAndFundingStatus() public {
+        // Low lane (10 gwei, zero config overhead): quote = (150_000 + 200_000) * 10 gwei = 0.0035 ether < DRAW_FEE (0.005 ether)
+        uint256 lowQuote = (ys.VRF_VERIFICATION_GAS() + uint256(CALLBACK_GAS_LIMIT)) * 10 gwei;
+        assertEq(ys.requiredDrawBalance(), lowQuote);
+        assertEq(ys.currentDrawDeposit(), DRAW_FEE);
+
+        // Unknown raffle IDs revert with RaffleNotFound (YS4-03)
+        vm.expectRevert(YellowSlot.RaffleNotFound.selector);
+        ys.drawFundingStatus(0);
+        vm.expectRevert(YellowSlot.RaffleNotFound.selector);
+        ys.drawFundingStatus(999);
+
+        // Raise to BSC mainnet-like 200 gwei lane + 60% premium + 37_185 after-payment gas + 500 ppm flat fee
+        vrfCoordinator.setProvingKey(KEY_HASH, true, 200 gwei);
         vrfCoordinator.setMockBillingConfig(37_185, 500, 60);
 
-        // At gasPrice = 0, estimate equals flatFeeNative = 500 * 1e12 = 0.0005 ether
-        assertEq(ys.estimateDrawCost(0), 0.0005 ether);
-
-        // At gasPrice = 20 gwei:
-        // (200_000 + 37_185) * 20 gwei * 160 / 100 + 0.0005 ether = 0.00808992 ether
-        uint256 expected20Gwei = (((uint256(CALLBACK_GAS_LIMIT) + 37_185) * 20 gwei) * 160) / 100 + 0.0005 ether;
-        assertEq(ys.estimateDrawCost(20 gwei), expected20Gwei);
+        uint256 expectedMainnetQuote =
+            ((ys.VRF_VERIFICATION_GAS() + uint256(CALLBACK_GAS_LIMIT) + 37_185) * 200 gwei * 160) / 100 + 0.0005 ether;
+        assertEq(ys.requiredDrawBalance(), expectedMainnetQuote);
+        assertEq(ys.currentDrawDeposit(), expectedMainnetQuote);
+        assertGt(expectedMainnetQuote, DRAW_FEE);
 
         uint64 endTime = uint64(block.timestamp + 1 hours);
-        vm.prank(creator);
-        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
 
-        // Low gas price: 2 * estimate < drawFeePaid -> required == drawFeePaid
-        vm.txGasPrice(1 gwei);
-        (uint256 reqLow, uint256 availLow) = ys.drawFundingStatus(id);
-        assertEq(reqLow, DRAW_FEE);
-        assertEq(availLow, DRAW_FEE);
+        // BNB raffle must send exact prize + currentDrawDeposit() (auto-risen to quote)
+        vm.startPrank(creator);
+        vm.expectRevert(YellowSlot.InvalidMsgValue.selector);
+        ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
 
-        // High gas price: 2 * estimate > drawFeePaid -> required == 2 * estimate
-        vm.txGasPrice(20 gwei);
-        (uint256 reqHigh, uint256 availHigh) = ys.drawFundingStatus(id);
-        assertEq(reqHigh, 2 * expected20Gwei);
-        assertEq(availHigh, DRAW_FEE);
-        assertGt(reqHigh, availHigh);
+        uint256 bnbId = ys.createRaffle{value: 1 ether + expectedMainnetQuote}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        assertEq(ys.getRaffle(bnbId).drawFeePaid, expectedMainnetQuote);
+
+        // Token raffle must send exact currentDrawDeposit()
+        usdt.approve(address(ys), 100 ether);
+        vm.expectRevert(YellowSlot.InvalidMsgValue.selector);
+        ys.createRaffle{value: DRAW_FEE}(address(usdt), 100 ether, endTime, 10, TERMS_HASH);
+
+        uint256 usdtId = ys.createRaffle{value: expectedMainnetQuote}(address(usdt), 100 ether, endTime, 10, TERMS_HASH);
+        assertEq(ys.getRaffle(usdtId).drawFeePaid, expectedMainnetQuote);
+        vm.stopPrank();
+
+        // drawFundingStatus is completely independent of tx.gasprice (YS4-01)
+        vm.txGasPrice(0);
+        (uint256 req0, uint256 avail0) = ys.drawFundingStatus(bnbId);
+        vm.txGasPrice(500 gwei);
+        (uint256 req500, uint256 avail500) = ys.drawFundingStatus(bnbId);
+
+        assertEq(req0, expectedMainnetQuote);
+        assertEq(avail0, expectedMainnetQuote);
+        assertEq(req500, expectedMainnetQuote);
+        assertEq(avail500, expectedMainnetQuote);
     }
 
     function test_RequestDrawInsufficientBalanceStaysOpenThenTopUpSucceeds() public {
-        vrfCoordinator.setMockBillingConfig(37_185, 500, 60);
-
+        // Create two raffles while quote (0.0035 ether) < DRAW_FEE (0.005 ether)
         uint64 endTime = uint64(vm.getBlockTimestamp() + 1 hours);
         vm.startPrank(creator);
         uint256 id1 = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
@@ -1389,10 +1412,17 @@ contract YellowSlotTest is Test {
         vm.prank(alice);
         ys.enterRaffle(id2);
 
+        // Coordinator raises lane maxGas & billing config before requestDraw
+        vrfCoordinator.setProvingKey(KEY_HASH, true, 100 gwei);
+        vrfCoordinator.setMockBillingConfig(37_185, 500, 60);
+
         vm.warp(endTime);
-        vm.txGasPrice(20 gwei);
+        // Even at tx.gasprice == 0, requestDraw enforces the lane's worst-case quote (YS3-01 / YS4-01)
+        vm.txGasPrice(0);
 
         (uint256 required, uint256 available) = ys.drawFundingStatus(id1);
+        assertEq(required, ys.requiredDrawBalance());
+        assertEq(available, DRAW_FEE);
         assertGt(required, available);
 
         // Underfunded requestDraw reverts and leaves raffle Open
@@ -1410,9 +1440,10 @@ contract YellowSlotTest is Test {
         ys.requestDraw(id1);
         assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Open));
 
-        // Final 1 wei top-up makes requestDraw succeed
+        // Final 1 wei top-up makes requestDraw succeed even if caller uses a very high tx.gasprice (YS4-01)
         vm.prank(bob);
         ys.topUpDraw{value: 1}(id1);
+        vm.txGasPrice(500 gwei);
         uint256 reqId = ys.requestDraw(id1);
         assertGt(reqId, 0);
         assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Drawing));
@@ -1434,10 +1465,17 @@ contract YellowSlotTest is Test {
         assertTrue(ys.getRaffle(id2).subCanceled);
     }
 
-    function test_RerequestDrawFundingGuardRequiresTopUp() public {
+    function test_RerequestDrawUsesQuoteNotOriginalDeposit() public {
+        // Set drawFee much higher than requiredDrawBalance() (0.0035 ether at 10 gwei lane)
+        uint256 highFee = 0.05 ether;
+        vm.prank(operator);
+        ys.setDrawFee(highFee);
+
         uint64 endTime = uint64(vm.getBlockTimestamp() + 1 hours);
         vm.prank(creator);
-        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        uint256 id = ys.createRaffle{value: 1 ether + highFee}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        assertEq(ys.getRaffle(id).drawFeePaid, highFee);
+
         vm.prank(alice);
         ys.enterRaffle(id);
 
@@ -1452,36 +1490,54 @@ contract YellowSlotTest is Test {
             abi.encode(false)
         );
 
-        // Case 1: gas price spike pushes 2 * estimate above subscription balance
-        vrfCoordinator.setMockBillingConfig(37_185, 500, 60);
-        vm.txGasPrice(20 gwei);
-        (uint256 required, uint256 available) = ys.drawFundingStatus(id);
-        assertGt(required, available);
+        // Case 1 (YS4-02): subscription balance was billed down below original drawFeePaid (0.05 ether),
+        // but still equals requiredDrawBalance() (0.0035 ether) -> rerequestDraw MUST succeed without top-up!
+        uint256 quote = ys.requiredDrawBalance();
+        assertLt(quote, highFee);
 
-        vm.expectRevert(abi.encodeWithSelector(YellowSlot.InsufficientDrawBalance.selector, required, available));
-        ys.rerequestDraw(id);
-        assertEq(ys.getRaffle(id).vrfRequestId, req1);
-        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Drawing));
-
-        // Top up to meet required balance -> rerequestDraw succeeds
-        vm.prank(bob);
-        ys.topUpDraw{value: required - available}(id);
-        uint256 req2 = ys.rerequestDraw(id);
-        assertNotEq(req2, req1);
-        assertEq(ys.getRaffle(id).vrfRequestId, req2);
-
-        // Case 2: even at tx.gasprice = 0, nativeBalance below drawFeePaid reverts rerequestDraw
-        vm.txGasPrice(0);
-        uint96 drainedBal = uint96(DRAW_FEE - 1);
         address[] memory consumers = new address[](1);
         consumers[0] = address(ys);
         vm.mockCall(
             address(vrfCoordinator),
             abi.encodeWithSelector(IVRFCoordinatorV2Plus.getSubscription.selector, subId),
-            abi.encode(uint96(0), drainedBal, uint64(1), address(ys), consumers)
+            abi.encode(uint96(0), uint96(quote), uint64(1), address(ys), consumers)
         );
-        vm.expectRevert(abi.encodeWithSelector(YellowSlot.InsufficientDrawBalance.selector, DRAW_FEE, uint256(drainedBal)));
+
+        uint256 req2 = ys.rerequestDraw(id);
+        assertNotEq(req2, req1);
+        assertEq(ys.getRaffle(id).vrfRequestId, req2);
+
+        // Case 2: subscription balance 1 wei below requiredDrawBalance() reverts and stays Drawing
+        vm.mockCall(
+            address(vrfCoordinator),
+            abi.encodeWithSelector(IVRFCoordinatorV2Plus.getSubscription.selector, subId),
+            abi.encode(uint96(0), uint96(quote - 1), uint64(2), address(ys), consumers)
+        );
+        vm.expectRevert(abi.encodeWithSelector(YellowSlot.InsufficientDrawBalance.selector, quote, quote - 1));
         ys.rerequestDraw(id);
+        assertEq(ys.getRaffle(id).vrfRequestId, req2);
+        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Drawing));
+
+        // Clear getSubscription mock, keep pendingRequestExists == false, raise quote above actual balance (0.05 ether)
+        vm.clearMockedCalls();
+        vm.mockCall(
+            address(vrfCoordinator),
+            abi.encodeWithSelector(IVRFCoordinatorV2Plus.pendingRequestExists.selector, subId),
+            abi.encode(false)
+        );
+        vrfCoordinator.setProvingKey(KEY_HASH, true, 200 gwei);
+        vrfCoordinator.setMockBillingConfig(37_185, 500, 60);
+        (uint256 newRequired, uint256 actualAvail) = ys.drawFundingStatus(id);
+        assertGt(newRequired, actualAvail);
+
+        vm.expectRevert(abi.encodeWithSelector(YellowSlot.InsufficientDrawBalance.selector, newRequired, actualAvail));
+        ys.rerequestDraw(id);
+
+        vm.prank(bob);
+        ys.topUpDraw{value: newRequired - actualAvail}(id);
+        uint256 req3 = ys.rerequestDraw(id);
+        assertNotEq(req3, req2);
+        assertEq(ys.getRaffle(id).vrfRequestId, req3);
     }
 
     // -------------------------------------------------------------------------

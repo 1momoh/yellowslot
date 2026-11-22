@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, console2} from "forge-std/Test.sol";
 import {YellowSlot} from "../src/YellowSlot.sol";
 import {MockAgentRegistry} from "../src/mocks/MockAgentRegistry.sol";
 
@@ -128,16 +128,20 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
 
     function test_RealVRF_CreateRaffleSubscriptionAndFunding() public {
         uint64 endTime = uint64(block.timestamp + 1 hours);
+        uint256 deposit = ys.currentDrawDeposit();
+        assertGt(deposit, DRAW_FEE);
+
         vm.prank(creator);
-        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        uint256 id = ys.createRaffle{value: 1 ether + deposit}(address(0), 1 ether, endTime, 10, TERMS_HASH);
 
         YellowSlot.Raffle memory r = ys.getRaffle(id);
         assertGt(r.subId, 0);
+        assertEq(r.drawFeePaid, deposit);
 
         (uint96 linkBal, uint96 nativeBal, uint64 reqCount, address subOwner, address[] memory consumers) =
             realVrf.getSubscription(r.subId);
         assertEq(linkBal, 0);
-        assertEq(nativeBal, DRAW_FEE);
+        assertEq(nativeBal, deposit);
         assertEq(reqCount, 0);
         assertEq(subOwner, address(ys));
         assertEq(consumers.length, 1);
@@ -147,8 +151,9 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
 
     function test_RealVRF_RequestAdmissionPendingBlocksRerequest() public {
         uint64 endTime = uint64(vm.getBlockTimestamp() + 1 hours);
+        uint256 deposit = ys.currentDrawDeposit();
         vm.prank(creator);
-        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        uint256 id = ys.createRaffle{value: 1 ether + deposit}(address(0), 1 ether, endTime, 10, TERMS_HASH);
         vm.prank(alice);
         ys.enterRaffle(id);
 
@@ -173,8 +178,9 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
 
     function test_RealVRF_ReclaimDrawFeeAfterRefundEmpty() public {
         uint64 endTime = uint64(block.timestamp + 1 hours);
+        uint256 deposit = ys.currentDrawDeposit();
         vm.prank(creator);
-        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        uint256 id = ys.createRaffle{value: 1 ether + deposit}(address(0), 1 ether, endTime, 10, TERMS_HASH);
         uint256 subId = ys.getRaffle(id).subId;
 
         assertFalse(realVrf.pendingRequestExists(subId));
@@ -185,31 +191,32 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
         assertFalse(ys.getRaffle(id).subCanceled);
         assertEq(ys.credits(creator, address(0)), 1 ether);
 
-        // Standalone reclaimDrawFee cancels the real subscription and credits full DRAW_FEE to creator
+        // Standalone reclaimDrawFee cancels the real subscription and credits full deposit to creator
         vm.expectEmit(true, true, true, true);
-        emit YellowSlot.DrawFeeReclaimed(id, creator, DRAW_FEE, bob);
+        emit YellowSlot.DrawFeeReclaimed(id, creator, deposit, bob);
         vm.prank(bob);
         ys.reclaimDrawFee(id);
 
         assertTrue(ys.getRaffle(id).subCanceled);
-        assertEq(ys.credits(creator, address(0)), 1 ether + DRAW_FEE);
+        assertEq(ys.credits(creator, address(0)), 1 ether + deposit);
 
         // Subscription is now deleted on the real coordinator
         vm.expectRevert(IRealVRFCoordinatorV2_5.InvalidSubscription.selector);
         realVrf.getSubscription(subId);
 
-        // Creator withdraws full prize + draw fee
+        // Creator withdraws full prize + draw deposit
         uint256 creatorBefore = creator.balance;
         vm.prank(creator);
         ys.withdraw(address(0));
-        assertEq(creator.balance, creatorBefore + 1 ether + DRAW_FEE);
+        assertEq(creator.balance, creatorBefore + 1 ether + deposit);
         assertEq(address(ys).balance, 0);
     }
 
     function test_RealVRF_OwnerCancelSubscriptionRevertsViaReceiveGating() public {
         uint64 endTime = uint64(block.timestamp + 1 hours);
+        uint256 deposit = ys.currentDrawDeposit();
         vm.prank(creator);
-        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        uint256 id = ys.createRaffle{value: 1 ether + deposit}(address(0), 1 ether, endTime, 10, TERMS_HASH);
         uint256 subId = ys.getRaffle(id).subId;
 
         // Coordinator admin attempts ownerCancelSubscription -> YellowSlot.receive() rejects unsolicited BNB -> rolls back!
@@ -220,13 +227,14 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
         // Subscription and balance remain completely intact
         (, uint96 nativeBal,, address subOwner,) = realVrf.getSubscription(subId);
         assertEq(subOwner, address(ys));
-        assertEq(nativeBal, DRAW_FEE);
+        assertEq(nativeBal, deposit);
     }
 
     function test_RealVRF_RequestDrawRevertsVRFLaneUnavailableAfterDeregisterOrConfigChange() public {
         uint64 endTime = uint64(block.timestamp + 1 hours);
+        uint256 deposit = ys.currentDrawDeposit();
         vm.prank(creator);
-        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        uint256 id = ys.createRaffle{value: 1 ether + deposit}(address(0), 1 ether, endTime, 10, TERMS_HASH);
         vm.prank(alice);
         ys.enterRaffle(id);
 
@@ -260,8 +268,9 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
 
     function test_RealVRF_RefundUndrawnAfterGracePeriod() public {
         uint64 endTime = uint64(vm.getBlockTimestamp() + 1 hours);
+        uint256 deposit = ys.currentDrawDeposit();
         vm.prank(creator);
-        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        uint256 id = ys.createRaffle{value: 1 ether + deposit}(address(0), 1 ether, endTime, 10, TERMS_HASH);
         vm.prank(alice);
         ys.enterRaffle(id);
 
@@ -287,15 +296,16 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
         assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Refunded));
         assertEq(ys.credits(creator, address(0)), 1 ether);
 
-        // Unused draw fee can also be reclaimed because no request was ever made (pendingRequestExists == false)
+        // Unused draw deposit can also be reclaimed because no request was ever made (pendingRequestExists == false)
         ys.reclaimDrawFee(id);
-        assertEq(ys.credits(creator, address(0)), 1 ether + DRAW_FEE);
+        assertEq(ys.credits(creator, address(0)), 1 ether + deposit);
     }
 
     function test_RealVRF_AbortStuckDrawAfter30DaysWithPendingRequest() public {
         uint64 endTime = uint64(block.timestamp + 1 hours);
+        uint256 deposit = ys.currentDrawDeposit();
         vm.prank(creator);
-        uint256 id = ys.createRaffle{value: 2 ether + DRAW_FEE}(address(0), 2 ether, endTime, 10, TERMS_HASH);
+        uint256 id = ys.createRaffle{value: 2 ether + deposit}(address(0), 2 ether, endTime, 10, TERMS_HASH);
         vm.prank(alice);
         ys.enterRaffle(id);
 
@@ -337,23 +347,57 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
         assertEq(creator.balance, creatorBefore + 2 ether);
     }
 
-    function test_RealVRF_FundingGuardEstimateAndTopUp() public {
+    function test_RealVRF_WorstCaseQuoteAndFundingGuard() public {
+        // Verify quote against realVrf s_provingKeys(keyHash).maxGas = 100 gwei and live s_config:
+        // gasAfterPaymentCalculation=37_185, flatFeeNativePPM=500 (0.0005 ether), nativePremium=10%
+        uint256 expected100Gwei =
+            ((ys.VRF_VERIFICATION_GAS() + uint256(CALLBACK_GAS_LIMIT) + 37_185) * 100 gwei * 110) / 100 + 0.0005 ether;
+        assertEq(ys.requiredDrawBalance(), expected100Gwei);
+        assertEq(ys.currentDrawDeposit(), expected100Gwei);
+
+        // Unknown raffle ID reverts RaffleNotFound (YS4-03)
+        vm.expectRevert(YellowSlot.RaffleNotFound.selector);
+        ys.drawFundingStatus(0);
+
         uint64 endTime = uint64(block.timestamp + 1 hours);
         vm.prank(creator);
-        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        uint256 id = ys.createRaffle{value: 1 ether + expected100Gwei}(address(0), 1 ether, endTime, 10, TERMS_HASH);
         vm.prank(alice);
         ys.enterRaffle(id);
 
-        // Live realVrf s_config: gasAfterPaymentCalculation=37_185, flatFeeNativePPM=500 (0.0005 ether), nativePremium=10%
-        uint256 expected50Gwei = (((uint256(CALLBACK_GAS_LIMIT) + 37_185) * 50 gwei) * 110) / 100 + 0.0005 ether;
-        assertEq(ys.estimateDrawCost(50 gwei), expected50Gwei);
+        // Model BSC Mainnet 200 gwei lane (maxGas = 200 gwei, nativePremiumPercentage = 60):
+        // (a) Baseline with gasAfterPaymentCalculation = 0, flatFeeNativePPM = 0
+        vm.startPrank(vrfOwner);
+        realVrf.deregisterProvingKey(pubKey);
+        realVrf.registerProvingKey(pubKey, 200 gwei);
+        realVrf.setConfig(3, 2_500_000, 3600, 0, 0.01 ether, 0, 0, 60, 10);
+        vm.stopPrank();
+        uint256 mainnetBaselineQuote = ys.requiredDrawBalance();
+        console2.log(
+            "BSC Mainnet 200gwei quote (200k callback, 60% premium, 0 after-payment gas, 0 flat fee) [wei]:",
+            mainnetBaselineQuote
+        );
 
+        // (b) Realistic assumption with gasAfterPaymentCalculation = 37_185, flatFeeNativePPM = 500 (0.0005 BNB)
+        vm.prank(vrfOwner);
+        realVrf.setConfig(3, 2_500_000, 3600, 37_185, 0.01 ether, 500, 100, 60, 10);
+        uint256 mainnetModeledQuote = ys.requiredDrawBalance();
+        console2.log(
+            "BSC Mainnet 200gwei quote (200k callback, 60% premium, 37185 after-payment gas, 500ppm flat fee) [wei]:",
+            mainnetModeledQuote
+        );
+
+        uint256 expectedMainnetModeled =
+            ((ys.VRF_VERIFICATION_GAS() + uint256(CALLBACK_GAS_LIMIT) + 37_185) * 200 gwei * 160) / 100 + 0.0005 ether;
+        assertEq(mainnetModeledQuote, expectedMainnetModeled);
+
+        // Raffle was created at 100 gwei quote, so under the 200 gwei config it is now underfunded
         vm.warp(endTime);
-        vm.txGasPrice(50 gwei);
+        vm.txGasPrice(0); // transaction-independent: even 0 gas price cannot bypass the lane quote
 
         (uint256 required, uint256 available) = ys.drawFundingStatus(id);
-        assertEq(required, 2 * expected50Gwei);
-        assertEq(available, DRAW_FEE);
+        assertEq(required, mainnetModeledQuote);
+        assertEq(available, expected100Gwei);
         assertGt(required, available);
 
         // Underfunded requestDraw reverts and keeps raffle Open
@@ -362,10 +406,11 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
         assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Open));
         assertFalse(realVrf.pendingRequestExists(ys.getRaffle(id).subId));
 
-        // Top up exact deficit -> requestDraw succeeds on the real coordinator
+        // Top up exact deficit -> requestDraw succeeds on the real coordinator even at 500 gwei tx.gasprice
         vm.prank(bob);
         ys.topUpDraw{value: required - available}(id);
 
+        vm.txGasPrice(500 gwei);
         uint256 reqId = ys.requestDraw(id);
         assertGt(reqId, 0);
         assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Drawing));

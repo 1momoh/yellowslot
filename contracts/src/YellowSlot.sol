@@ -12,7 +12,7 @@ import {IVRFCoordinatorV2Plus} from "./interfaces/IVRFCoordinatorV2Plus.sol";
 /// @notice Fair access for AI agents: Agent ID-gated raffles (Chainlink VRF v2.5) and FCFS slot drops.
 /// @dev Does not inherit VRFConsumerBaseV2Plus so the VRF coordinator remains immutable.
 ///      Each raffle owns an isolated VRF v2.5 subscription funded in native BNB by its creator's snapshotted
-///      `drawFee`. Direct LINK funding of raffle subscriptions is unsupported (only native BNB deltas are
+///      draw deposit (`max(drawFee, requiredDrawBalance())`). Direct LINK funding of raffle subscriptions is unsupported (only native BNB deltas are
 ///      accounted for on cancellation). Native top-ups via `topUpDraw` are non-refundable contributions whose
 ///      unused remainder is credited to the raffle creator upon standalone `reclaimDrawFee(id)`.
 ///      Credits are pooled per `(account, token)` across raffle prize fallbacks, raffle refunds,
@@ -66,6 +66,9 @@ contract YellowSlot is ReentrancyGuard {
 
     /// @notice Gas reserved in `settle` so the fallback credit write and event always fit if a push fails.
     uint256 public constant SETTLE_FALLBACK_GAS_RESERVE = 60_000;
+
+    /// @notice Conservative upper bound for VRF proof verification and coordinator overhead gas.
+    uint256 public constant VRF_VERIFICATION_GAS = 150_000;
 
     // -------------------------------------------------------------------------
     // Immutables
@@ -328,6 +331,7 @@ contract YellowSlot is ReentrancyGuard {
     error NotAgentIdHolder();
     error AlreadyEntered();
     error AlreadyClaimed();
+    error RaffleNotFound();
     error RaffleNotOpen();
     error RaffleNotDrawing();
     error RaffleNotDrawn();
@@ -469,9 +473,11 @@ contract YellowSlot is ReentrancyGuard {
     // -------------------------------------------------------------------------
 
     /// @notice Create a new Agent ID-gated raffle, escrow its prize, and fund an isolated VRF v2.5 subscription.
-    /// @dev For BNB prizes, msg.value must equal prizeAmount + drawFee.
-    ///      For allowlisted ERC-20 prizes, msg.value must equal drawFee and exact tokens are pulled.
-    ///      Unused VRF draw fee is recovered to the creator's BNB credit via standalone `reclaimDrawFee(id)`
+    /// @dev The required per-raffle draw deposit is `currentDrawDeposit() = max(drawFee, requiredDrawBalance())`,
+    ///      snapshotted in `drawFeePaid` for accounting.
+    ///      For BNB prizes, msg.value must equal `prizeAmount + currentDrawDeposit()`.
+    ///      For allowlisted ERC-20 prizes, msg.value must equal `currentDrawDeposit()` and exact tokens are pulled.
+    ///      Unused VRF draw deposit is recovered to the creator's BNB credit via standalone `reclaimDrawFee(id)`
     ///      after the raffle reaches `Completed` or `Refunded`. Direct LINK funding is unsupported.
     /// @param prizeToken Prize token address, or address(0) for native BNB.
     /// @param prizeAmount Prize amount (must be > 0).
@@ -491,26 +497,26 @@ contract YellowSlot is ReentrancyGuard {
         if (maxEntrants == 0 || maxEntrants > MAX_ENTRANTS) revert InvalidMaxEntrants();
         if (termsHash == bytes32(0)) revert InvalidTermsHash();
 
-        uint256 fee = drawFee;
+        uint256 deposit = currentDrawDeposit();
 
         if (prizeToken == NATIVE_TOKEN) {
-            if (msg.value != prizeAmount + fee) revert InvalidMsgValue();
+            if (msg.value != prizeAmount + deposit) revert InvalidMsgValue();
         } else {
             if (!allowedTokens[prizeToken]) revert TokenNotAllowed();
-            if (msg.value != fee) revert InvalidMsgValue();
+            if (msg.value != deposit) revert InvalidMsgValue();
             _pullExactToken(prizeToken, msg.sender, prizeAmount);
         }
 
         uint256 subId = vrfCoordinator.createSubscription();
         vrfCoordinator.addConsumer(subId, address(this));
-        vrfCoordinator.fundSubscriptionWithNative{value: fee}(subId);
+        vrfCoordinator.fundSubscriptionWithNative{value: deposit}(subId);
 
         id = nextRaffleId++;
         _raffles[id] = Raffle({
             creator: msg.sender,
             prizeToken: prizeToken,
             prizeAmount: prizeAmount,
-            drawFeePaid: fee,
+            drawFeePaid: deposit,
             endTime: endTime,
             drawRequestedAt: 0,
             maxEntrants: maxEntrants,
@@ -524,7 +530,7 @@ contract YellowSlot is ReentrancyGuard {
             winnerLabelhash: bytes32(0)
         });
 
-        emit RaffleCreated(id, msg.sender, prizeToken, prizeAmount, fee, endTime, maxEntrants, termsHash);
+        emit RaffleCreated(id, msg.sender, prizeToken, prizeAmount, deposit, endTime, maxEntrants, termsHash);
     }
 
     /// @notice Enter an open raffle as an Agent ID holder (one entry per Agent ID handle).
@@ -549,9 +555,9 @@ contract YellowSlot is ReentrancyGuard {
 
     /// @notice Trigger Chainlink VRF v2.5 randomness request for an ended raffle with >= 1 entrant.
     /// @dev Permissionless and never blocked by pause. Verifies the coordinator proving key, config bounds,
-    ///      and that the raffle's VRF subscription holds at least `max(drawFeePaid, 2 * estimateDrawCost(tx.gasprice))`.
-    ///      If unavailable or underfunded, reverts and leaves the raffle `Open` (eligible for `topUpDraw` or
-    ///      `refundUndrawn` after `DRAW_GRACE`).
+    ///      and that the raffle's VRF subscription holds at least `requiredDrawBalance()` in native BNB
+    ///      (transaction-independent worst-case quote). If unavailable or underfunded, reverts and leaves
+    ///      the raffle `Open` (eligible for `topUpDraw` or `refundUndrawn` after `DRAW_GRACE`).
     /// @param id Raffle ID.
     /// @return requestId VRF request ID returned by the coordinator.
     function requestDraw(uint256 id) external nonReentrant returns (uint256 requestId) {
@@ -588,7 +594,8 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Authenticated retry for a `Drawing` raffle whose prior VRF request was consumed by the coordinator
     ///         without fulfilling YellowSlot (e.g. a billed callback failure).
     /// @dev Permissionless and never blocked by pause. Allowed ONLY when `pendingRequestExists(subId) == false`,
-    ///      the VRF lane is available, and subscription native balance is `>= max(drawFeePaid, 2 * estimateDrawCost(tx.gasprice))`.
+    ///      the VRF lane is available, and subscription native balance is `>= requiredDrawBalance()`
+    ///      (independent of the original `drawFeePaid` deposit).
     ///      Because each raffle owns an isolated subscription with YellowSlot as sole consumer, the absence of a
     ///      pending request while in `Drawing` proves the original randomness can never be delivered, so valid
     ///      randomness is never discarded. If a request is still pending (e.g. insufficient balance), the only
@@ -971,10 +978,16 @@ contract YellowSlot is ReentrancyGuard {
         return keccak256(abi.encode(block.chainid, address(this), id, labelhash));
     }
 
-    /// @notice Estimates a single VRF native-payment fulfillment cost at `gasPrice` using live coordinator billing params.
-    /// @param gasPrice Gas price in wei (e.g. `tx.gasprice` or a frontend-supplied quote).
-    /// @return estimate Estimated native BNB cost in wei for one fulfillment.
-    function estimateDrawCost(uint256 gasPrice) public view returns (uint256 estimate) {
+    /// @notice Returns the transaction-independent worst-case native BNB balance required for one VRF fulfillment
+    ///         on the configured gas lane, using live coordinator proving-key `maxGas` and `s_config()` billing fields.
+    /// @dev Hard upper bound on `VRFCoordinatorV2_5._calculatePaymentAmountNative`: the coordinator reverts
+    ///      fulfillment with `GasPriceExceeded` if gas price exceeds `s_provingKeys(vrfKeyHash).maxGas`.
+    ///      All arithmetic is performed in `uint256`; given `uint32` gas limits, `uint64` `laneMaxGas`,
+    ///      `uint8` `nativePremiumPercentage` (<= 255), and `uint32` `fulfillmentFlatFeeNativePPM`, the maximum
+    ///      intermediate product is < 2^110 and cannot overflow `uint256`.
+    /// @return required Worst-case native BNB balance in wei for one fulfillment.
+    function requiredDrawBalance() public view returns (uint256 required) {
+        (, uint64 laneMaxGas) = vrfCoordinator.s_provingKeys(vrfKeyHash);
         (
             ,
             ,
@@ -986,19 +999,30 @@ contract YellowSlot is ReentrancyGuard {
             uint8 nativePremiumPercentage,
         ) = vrfCoordinator.s_config();
 
-        uint256 gasCost = (uint256(callbackGasLimit) + uint256(gasAfterPaymentCalculation)) * gasPrice;
+        uint256 totalGas = VRF_VERIFICATION_GAS + uint256(callbackGasLimit) + uint256(gasAfterPaymentCalculation);
+        uint256 gasCost = (totalGas * uint256(laneMaxGas) * (100 + uint256(nativePremiumPercentage))) / 100;
         uint256 flatFeeNative = 1e12 * uint256(fulfillmentFlatFeeNativePPM);
-        estimate = ((gasCost * (100 + uint256(nativePremiumPercentage))) / 100) + flatFeeNative;
+        required = gasCost + flatFeeNative;
     }
 
-    /// @notice Returns the required and currently available native BNB balance on raffle `id`'s VRF subscription
-    ///         at the current `tx.gasprice`.
+    /// @notice Returns the exact native BNB draw deposit required by `createRaffle`:
+    ///         `max(drawFee, requiredDrawBalance())`.
+    /// @return deposit Required native BNB draw deposit in wei.
+    function currentDrawDeposit() public view returns (uint256 deposit) {
+        uint256 quote = requiredDrawBalance();
+        uint256 fee = drawFee;
+        deposit = fee >= quote ? fee : quote;
+    }
+
+    /// @notice Returns the required and currently available native BNB balance on raffle `id`'s VRF subscription.
+    /// @dev Reverts with `RaffleNotFound` if `id` does not correspond to an existing raffle.
     /// @param id Raffle ID.
     /// @return required Minimum native BNB balance required by `requestDraw` / `rerequestDraw`.
     /// @return available Current native BNB balance on the raffle's VRF subscription (0 if already canceled).
     function drawFundingStatus(uint256 id) external view returns (uint256 required, uint256 available) {
         Raffle storage r = _raffles[id];
-        required = _requiredDrawBalance(r.drawFeePaid, tx.gasprice);
+        if (r.state == RaffleState.None) revert RaffleNotFound();
+        required = requiredDrawBalance();
         if (!r.subCanceled) {
             (, uint96 nativeBalance,,,) = vrfCoordinator.getSubscription(r.subId);
             available = uint256(nativeBalance);
@@ -1009,15 +1033,10 @@ contract YellowSlot is ReentrancyGuard {
     // Internal Helpers
     // -------------------------------------------------------------------------
 
-    function _requiredDrawBalance(uint256 drawFeePaid, uint256 gasPrice) internal view returns (uint256) {
-        uint256 doubledEstimate = 2 * estimateDrawCost(gasPrice);
-        return drawFeePaid >= doubledEstimate ? drawFeePaid : doubledEstimate;
-    }
-
     function _requireSufficientDrawFunding(Raffle storage r) internal view {
         (, uint96 nativeBalance,,,) = vrfCoordinator.getSubscription(r.subId);
         uint256 available = uint256(nativeBalance);
-        uint256 required = _requiredDrawBalance(r.drawFeePaid, tx.gasprice);
+        uint256 required = requiredDrawBalance();
         if (available < required) {
             revert InsufficientDrawBalance(required, available);
         }

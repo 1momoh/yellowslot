@@ -90,7 +90,7 @@ contract YellowSlotHandler is Test {
         address actor = _eoaActor(actorSeed);
         uint256 prize = bound(prizeSeed, 0.01 ether, 2 ether);
         uint64 duration = uint64(bound(uint256(durationSeed), 60, 7 days));
-        uint256 fee = ys.drawFee();
+        uint256 fee = ys.currentDrawDeposit();
         uint256 totalCost = prize + fee;
 
         if (actor.balance < totalCost) return;
@@ -109,7 +109,7 @@ contract YellowSlotHandler is Test {
         address actor = _eoaActor(actorSeed);
         uint256 prize = bound(prizeSeed, 1 ether, 500 ether);
         uint64 duration = uint64(bound(uint256(durationSeed), 60, 7 days));
-        uint256 fee = ys.drawFee();
+        uint256 fee = ys.currentDrawDeposit();
 
         if (actor.balance < fee || usdt.balanceOf(actor) < prize) return;
 
@@ -152,7 +152,57 @@ contract YellowSlotHandler is Test {
             vm.warp(r.endTime);
         }
 
+        (uint256 req, uint256 avail) = ys.drawFundingStatus(id);
+        if (avail < req) return;
+
         ys.requestDraw(id);
+    }
+
+    function rerequestDraw(uint256 raffleSeed) external {
+        if (raffleIds.length == 0) return;
+        uint256 id = raffleIds[raffleSeed % raffleIds.length];
+        YellowSlot.Raffle memory r = ys.getRaffle(id);
+        if (r.state != YellowSlot.RaffleState.Drawing) return;
+
+        (uint256 req, uint256 avail) = ys.drawFundingStatus(id);
+        if (avail < req) return;
+
+        // Simulate consumed failed callback (no pending commitment on the isolated subscription)
+        vm.mockCall(
+            address(vrf),
+            abi.encodeWithSelector(vrf.pendingRequestExists.selector, r.subId),
+            abi.encode(false)
+        );
+
+        uint256 oldReqId = r.vrfRequestId;
+        uint256 newReqId = ys.rerequestDraw(id);
+        vm.clearMockedCalls();
+
+        assertNotEq(newReqId, oldReqId, "Rerequest did not issue fresh requestId");
+        assertEq(ys.requestIdToRaffleId(oldReqId), 0, "Old requestId mapping not cleared");
+        assertEq(ys.requestIdToRaffleId(newReqId), id, "New requestId mapping mismatch");
+    }
+
+    function abortStuckDraw(uint256 raffleSeed) external {
+        if (raffleIds.length == 0) return;
+        uint256 id = raffleIds[raffleSeed % raffleIds.length];
+        YellowSlot.Raffle memory r = ys.getRaffle(id);
+        if (r.state != YellowSlot.RaffleState.Drawing) return;
+
+        uint256 stuckAt = uint256(r.drawRequestedAt) + ys.STUCK_DRAW_AFTER();
+        if (vm.getBlockTimestamp() < stuckAt) {
+            vm.warp(stuckAt);
+        }
+
+        ys.abortStuckDraw(id);
+
+        if (r.prizeToken == address(0)) {
+            expectedBnbEscrow -= r.prizeAmount;
+            expectedBnbCredits[r.creator] += r.prizeAmount;
+        } else if (r.prizeToken == address(usdt)) {
+            expectedUsdtEscrow -= r.prizeAmount;
+            expectedUsdtCredits[r.creator] += r.prizeAmount;
+        }
     }
 
     function fulfillDraw(uint256 raffleSeed, uint256 randWord) external {
