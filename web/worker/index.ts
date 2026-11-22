@@ -263,8 +263,6 @@ async function handleApiDrops(origin: string, includeAll: boolean): Promise<Resp
       unavailableReason = RAFFLE_STATES[stateNum] ?? "None";
     } else if (isPaused) {
       unavailableReason = "ContractPaused";
-    } else if (!tokenAllowed) {
-      unavailableReason = "TokenDelisted";
     } else if (blockTimestamp >= endTime) {
       unavailableReason = "Ended";
     } else if (entrants >= max) {
@@ -281,6 +279,11 @@ async function handleApiDrops(origin: string, includeAll: boolean): Promise<Resp
       state: RAFFLE_STATES[stateNum] ?? "None",
       acceptingEntries,
       unavailableReason,
+      ...(tokenAllowed
+        ? {}
+        : {
+            note: "Prize token has been delisted for new drops; entries remain open and the escrowed prize is unaffected.",
+          }),
       creator: r.creator,
       prizeOrPrice: r.prizeAmount.toString(),
       token: r.prizeToken,

@@ -20,11 +20,10 @@ export function raffleStampLabel(
   state: number,
   endTime: number,
   nowSec: number,
-  opts?: { entrants?: number; maxEntrants?: number; paused?: boolean; tokenAllowed?: boolean }
+  opts?: { entrants?: number; maxEntrants?: number; paused?: boolean }
 ): string {
   if (state === 1) {
     if (opts?.paused) return "Paused";
-    if (opts?.tokenAllowed === false) return "Delisted";
     if (nowSec >= endTime) return "Awaiting draw";
     if (
       opts?.entrants !== undefined &&

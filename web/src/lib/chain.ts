@@ -66,7 +66,7 @@ export interface DropAvailability {
 }
 
 export function getRaffleAvailability(
-  r: Pick<RaffleSummary, "state" | "endTime" | "entrants" | "maxEntrants" | "tokenAllowed">,
+  r: Pick<RaffleSummary, "state" | "endTime" | "entrants" | "maxEntrants">,
   nowSec: number,
   paused = false
 ): DropAvailability {
@@ -74,7 +74,6 @@ export function getRaffleAvailability(
     entrants: r.entrants,
     maxEntrants: r.maxEntrants,
     paused,
-    tokenAllowed: r.tokenAllowed,
   });
 
   if (r.state !== 1) {
@@ -82,9 +81,6 @@ export function getRaffleAvailability(
   }
   if (paused) {
     return { isOpen: false, reason: "Contract is paused", stamp };
-  }
-  if (!r.tokenAllowed) {
-    return { isOpen: false, reason: "Prize token is delisted", stamp };
   }
   if (nowSec >= r.endTime) {
     return { isOpen: false, reason: "Entry window ended", stamp };

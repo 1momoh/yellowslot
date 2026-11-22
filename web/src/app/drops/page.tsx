@@ -35,9 +35,12 @@ export default function DropsPage() {
 
   const nowSec = useChainNow(blockTimestamp, snapshotLocalMs, 1000);
   const loadSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async (silent = false) => {
     const seq = ++loadSeqRef.current;
+    inFlightRef.current = true;
     if (!silent) {
       setLoading(true);
       setError(null);
@@ -53,14 +56,16 @@ export default function DropsPage() {
       setFailedCount(res.failedCount);
       setBlockTimestamp(res.blockTimestamp);
       setSnapshotLocalMs(Date.now());
+      hasLoadedRef.current = true;
       setError(null);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
-      if (!silent) {
+      if (!silent || !hasLoadedRef.current) {
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (seq === loadSeqRef.current && !silent) {
+      if (seq === loadSeqRef.current) {
+        inFlightRef.current = false;
         setLoading(false);
       }
     }
@@ -68,12 +73,18 @@ export default function DropsPage() {
 
   useEffect(() => {
     load(false);
-    const intervalId = window.setInterval(() => load(true), 20_000);
-    const onFocus = () => load(true);
-    window.addEventListener("focus", onFocus);
+    const refreshIfIdle = () => {
+      if (!inFlightRef.current) {
+        void load(true);
+      }
+    };
+    const intervalId = window.setInterval(refreshIfIdle, 20_000);
+    window.addEventListener("focus", refreshIfIdle);
     return () => {
+      loadSeqRef.current += 1;
+      inFlightRef.current = false;
       window.clearInterval(intervalId);
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", refreshIfIdle);
     };
   }, [load]);
 

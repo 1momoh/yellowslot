@@ -59,8 +59,11 @@ function RaffleDetailInner() {
 
   const nowSec = useChainNow(raffle?.blockTimestamp ?? null, snapshotLocalMs, 1000);
   const reqIdRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const hasLoadedRef = useRef(false);
 
   useEffect(() => {
+    hasLoadedRef.current = false;
     setEntrantPage(0);
     setDescription("");
     setTxStatus("idle");
@@ -72,10 +75,12 @@ function RaffleDetailInner() {
     async (silent = false) => {
       const reqId = ++reqIdRef.current;
       if (!raffleId) {
+        inFlightRef.current = false;
         setLoading(false);
         setRaffle(null);
         return;
       }
+      inFlightRef.current = true;
       if (!silent) {
         setLoading(true);
         setError(null);
@@ -89,14 +94,16 @@ function RaffleDetailInner() {
         if (reqId !== reqIdRef.current) return;
         setRaffle(data);
         setSnapshotLocalMs(Date.now());
+        hasLoadedRef.current = true;
         setError(null);
       } catch (err) {
         if (reqId !== reqIdRef.current) return;
-        if (!silent) {
+        if (!silent || !hasLoadedRef.current) {
           setError(err instanceof Error ? err.message : String(err));
         }
       } finally {
-        if (reqId === reqIdRef.current && !silent) {
+        if (reqId === reqIdRef.current) {
+          inFlightRef.current = false;
           setLoading(false);
         }
       }
@@ -106,12 +113,18 @@ function RaffleDetailInner() {
 
   useEffect(() => {
     load(false);
-    const intervalId = window.setInterval(() => load(true), 20_000);
-    const onFocus = () => load(true);
-    window.addEventListener("focus", onFocus);
+    const refreshIfIdle = () => {
+      if (!inFlightRef.current) {
+        void load(true);
+      }
+    };
+    const intervalId = window.setInterval(refreshIfIdle, 20_000);
+    window.addEventListener("focus", refreshIfIdle);
     return () => {
+      reqIdRef.current += 1;
+      inFlightRef.current = false;
       window.clearInterval(intervalId);
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", refreshIfIdle);
     };
   }, [load]);
 
@@ -294,6 +307,13 @@ function RaffleDetailInner() {
         paused={raffle.paused}
         description={description}
       />
+
+      {!raffle.tokenAllowed && (
+        <div className="notice">
+          Note: this prize token has been delisted for new drops. Entries remain open and the
+          escrowed prize is unaffected.
+        </div>
+      )}
 
       <div className="detail-grid">
         {/* Left column: verified terms, winner, VRF deposit, entrants */}

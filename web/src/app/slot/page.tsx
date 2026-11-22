@@ -47,8 +47,11 @@ function SlotDetailInner() {
 
   const nowSec = useChainNow(slot?.blockTimestamp ?? null, snapshotLocalMs, 1000);
   const reqIdRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const hasLoadedRef = useRef(false);
 
   useEffect(() => {
+    hasLoadedRef.current = false;
     setDescription("");
     setTxStatus("idle");
     setTxHash(null);
@@ -59,10 +62,12 @@ function SlotDetailInner() {
     async (silent = false) => {
       const reqId = ++reqIdRef.current;
       if (!slotId) {
+        inFlightRef.current = false;
         setLoading(false);
         setSlot(null);
         return;
       }
+      inFlightRef.current = true;
       if (!silent) {
         setLoading(true);
         setError(null);
@@ -72,14 +77,16 @@ function SlotDetailInner() {
         if (reqId !== reqIdRef.current) return;
         setSlot(data);
         setSnapshotLocalMs(Date.now());
+        hasLoadedRef.current = true;
         setError(null);
       } catch (err) {
         if (reqId !== reqIdRef.current) return;
-        if (!silent) {
+        if (!silent || !hasLoadedRef.current) {
           setError(err instanceof Error ? err.message : String(err));
         }
       } finally {
-        if (reqId === reqIdRef.current && !silent) {
+        if (reqId === reqIdRef.current) {
+          inFlightRef.current = false;
           setLoading(false);
         }
       }
@@ -89,12 +96,18 @@ function SlotDetailInner() {
 
   useEffect(() => {
     load(false);
-    const intervalId = window.setInterval(() => load(true), 20_000);
-    const onFocus = () => load(true);
-    window.addEventListener("focus", onFocus);
+    const refreshIfIdle = () => {
+      if (!inFlightRef.current) {
+        void load(true);
+      }
+    };
+    const intervalId = window.setInterval(refreshIfIdle, 20_000);
+    window.addEventListener("focus", refreshIfIdle);
     return () => {
+      reqIdRef.current += 1;
+      inFlightRef.current = false;
       window.clearInterval(intervalId);
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", refreshIfIdle);
     };
   }, [load]);
 
