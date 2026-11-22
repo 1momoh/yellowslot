@@ -40,7 +40,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           Skip to content
         </a>
         <SiteHeader />
-        <main id="main" className="main-content">
+        <main id="main" tabIndex={-1} className="main-content">
           <div className="container">{children}</div>
         </main>
         <SiteFooter />

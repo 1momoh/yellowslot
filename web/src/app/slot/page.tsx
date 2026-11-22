@@ -1,85 +1,170 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ACTIVE_CHAIN, explorerAddressUrl, explorerTxUrl } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
-import { fetchSlotDetail, isSlotOpenNow, type SlotDetail } from "@/lib/chain";
+import { fetchSlotDetail, getSlotAvailability, type SlotDetail } from "@/lib/chain";
 import {
   displayHandle,
   formatSerial,
   formatTokenAmount,
   formatUtcDate,
+  parsePositiveBigIntId,
   shortAddress,
   shortHash,
 } from "@/lib/format";
 import { makeWalletClient } from "@/lib/wallet";
 import { getPublicClient } from "@/lib/client";
-import { useNow } from "@/lib/useNow";
+import { useChainNow } from "@/lib/useNow";
+import type { ExpectedTermsFields, TermsVerificationResult } from "@/lib/terms";
 import { SlotStub } from "@/components/TicketStub";
 import { TermsBadge } from "@/components/TermsBadge";
 import { BawPanel } from "@/components/BawPanel";
 import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
 
+type TxStatus = "idle" | "pending" | "confirmed" | "reverted" | "timeout";
+
 function SlotDetailInner() {
   const searchParams = useSearchParams();
   const idParam = searchParams.get("id");
-  const slotId = idParam ? Number(idParam) : NaN;
+  const slotId = parsePositiveBigIntId(idParam);
+  const slotIdKey = slotId?.toString() ?? "";
 
-  const nowSec = useNow(1000);
   const [slot, setSlot] = useState<SlotDetail | null>(null);
+  const [snapshotLocalMs, setSnapshotLocalMs] = useState<number | null>(null);
   const [description, setDescription] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [wallet, setWallet] = useState<ConnectedWalletState | null>(null);
   const [txBusy, setTxBusy] = useState(false);
+  const [txStatus, setTxStatus] = useState<TxStatus>("idle");
   const [txHash, setTxHash] = useState<string | null>(null);
   const [txError, setTxError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    if (!Number.isInteger(slotId) || slotId <= 0) {
-      setLoading(false);
-      setSlot(null);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchSlotDetail(slotId);
-      setSlot(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [slotId]);
+  const nowSec = useChainNow(slot?.blockTimestamp ?? null, snapshotLocalMs, 1000);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
-    load();
+    setDescription("");
+    setTxStatus("idle");
+    setTxHash(null);
+    setTxError(null);
+  }, [slotIdKey]);
+
+  const load = useCallback(
+    async (silent = false) => {
+      const reqId = ++reqIdRef.current;
+      if (!slotId) {
+        setLoading(false);
+        setSlot(null);
+        return;
+      }
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const data = await fetchSlotDetail(slotId);
+        if (reqId !== reqIdRef.current) return;
+        setSlot(data);
+        setSnapshotLocalMs(Date.now());
+        setError(null);
+      } catch (err) {
+        if (reqId !== reqIdRef.current) return;
+        if (!silent) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (reqId === reqIdRef.current && !silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [slotId]
+  );
+
+  useEffect(() => {
+    load(false);
+    const intervalId = window.setInterval(() => load(true), 20_000);
+    const onFocus = () => load(true);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", onFocus);
+    };
   }, [load]);
+
+  const expectedTerms: ExpectedTermsFields | undefined = useMemo(() => {
+    if (!slot) return undefined;
+    return {
+      kind: "slot",
+      chainId: ACTIVE_CHAIN.chainId,
+      endTime: slot.endTime,
+      maxSlots: slot.maxSlots,
+      payToken: slot.payToken,
+      price: slot.price,
+    };
+  }, [slot]);
+
+  const handleTermsVerified = useCallback((res: TermsVerificationResult) => {
+    if (res.status === "verified" && res.doc) {
+      setDescription(res.doc.description);
+    } else {
+      setDescription("");
+    }
+  }, []);
 
   async function handleCloseDrop() {
     if (!wallet || !slot) return;
     setTxBusy(true);
     setTxError(null);
     setTxHash(null);
+    setTxStatus("idle");
     try {
+      const pc = getPublicClient();
       const wc = makeWalletClient(wallet.provider, wallet.account);
+
+      await pc.simulateContract({
+        address: ACTIVE_CHAIN.yellowSlotAddress,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "closeSlotDrop",
+        args: [slot.id],
+        account: wallet.account,
+      });
+
       const hash = await wc.writeContract({
         address: ACTIVE_CHAIN.yellowSlotAddress,
         abi: YELLOW_SLOT_ABI,
         functionName: "closeSlotDrop",
-        args: [BigInt(slot.id)],
+        args: [slot.id],
         account: wallet.account,
         chain: wc.chain,
       });
+
       setTxHash(hash);
-      const pc = getPublicClient();
-      await pc.waitForTransactionReceipt({ hash });
-      await load();
+      setTxStatus("pending");
+
+      try {
+        const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+        if (receipt.status === "reverted") {
+          setTxStatus("reverted");
+          setTxError("Close transaction was mined but reverted on-chain.");
+        } else {
+          setTxStatus("confirmed");
+          await load(true);
+        }
+      } catch (waitErr) {
+        const name = (waitErr as { name?: string })?.name ?? "";
+        if (name.includes("Timeout")) {
+          setTxStatus("timeout");
+        } else {
+          setTxError(waitErr instanceof Error ? waitErr.message : String(waitErr));
+        }
+      }
     } catch (err) {
       setTxError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -87,26 +172,32 @@ function SlotDetailInner() {
     }
   }
 
-  if (!Number.isInteger(slotId) || slotId <= 0) {
+  if (!slotId) {
     return (
-      <EmptyState message="Missing or invalid slot drop ID. Choose one from the drops rack." showCreateLink={false} />
+      <EmptyState
+        message="Missing or invalid slot drop ID. Choose one from the drops rack."
+        showCreateLink={false}
+      />
     );
   }
 
   if (loading) return <StubSkeleton count={2} />;
-  if (error) return <ErrorState message={error} onRetry={load} />;
+  if (error) return <ErrorState message={error} onRetry={() => load(false)} />;
   if (!slot) {
     return (
-      <EmptyState message={`Slot drop #${slotId} does not exist on this contract.`} showCreateLink={false} />
+      <EmptyState
+        message={`Slot drop #${slotId.toString()} does not exist on this contract.`}
+        showCreateLink={false}
+      />
     );
   }
 
-  const openNow = isSlotOpenNow(slot, nowSec);
+  const availability = getSlotAvailability(slot, nowSec, slot.paused);
   const isCreator = wallet && wallet.account.toLowerCase() === slot.creator.toLowerCase();
   const wrongChain = wallet && wallet.chainId !== ACTIVE_CHAIN.chainId;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 28, minWidth: 0 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <Link href="/drops" className="inline-link muted" style={{ fontSize: 14 }}>
           Back to drops
@@ -116,16 +207,15 @@ function SlotDetailInner() {
         </span>
       </div>
 
-      <SlotStub slot={slot} nowSec={nowSec} description={description} />
+      <SlotStub slot={slot} nowSec={nowSec} paused={slot.paused} description={description} />
 
       <div className="detail-grid">
         {/* Left column */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
           <TermsBadge
             termsHash={slot.termsHash}
-            onVerified={(res) => {
-              if (res.status === "verified" && res.doc) setDescription(res.doc.description);
-            }}
+            expected={expectedTerms}
+            onVerified={handleTermsVerified}
           />
 
           <section className="panel">
@@ -147,7 +237,9 @@ function SlotDetailInner() {
               <li className="data-row">
                 <span className="muted">Price per slot</span>
                 <span className="mono tabular">
-                  {slot.price === 0n ? "Free" : formatTokenAmount(slot.price, slot.payToken)}
+                  {slot.price === 0n
+                    ? "Free"
+                    : formatTokenAmount(slot.price, slot.payToken, { exact: true })}
                 </span>
               </li>
               <li className="data-row">
@@ -190,8 +282,11 @@ function SlotDetailInner() {
                 </button>
               </div>
               {txHash && (
-                <div className="notice">
-                  Close transaction sent:{" "}
+                <div className={txStatus === "reverted" ? "notice notice-error" : "notice"}>
+                  {txStatus === "pending" && "Close transaction pending: "}
+                  {txStatus === "confirmed" && "Close transaction confirmed: "}
+                  {txStatus === "reverted" && "Close transaction reverted on-chain: "}
+                  {txStatus === "timeout" && "Still pending (timed out waiting for receipt): "}
                   <a
                     href={explorerTxUrl(txHash)}
                     target="_blank"
@@ -209,9 +304,21 @@ function SlotDetailInner() {
           {/* Claimants list */}
           <section className="panel">
             <h2 className="display" style={{ fontSize: 28, marginBottom: 10 }}>
-              Claimed slots ({slot.claims.length})
+              Claimed slots ({slot.claimedCount})
             </h2>
-            {slot.claims.length === 0 ? (
+            {slot.claimsError ? (
+              <div className="notice notice-error">
+                Could not load claim logs from RPC.{" "}
+                <button
+                  type="button"
+                  className="inline-link"
+                  style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
+                  onClick={() => load(false)}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : slot.claims.length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: 14 }}>
                 No slots claimed yet.
               </p>
@@ -258,7 +365,8 @@ function SlotDetailInner() {
           dropId={slot.id}
           payToken={slot.payToken}
           priceWei={slot.price}
-          isOpen={openNow && !slot.paused}
+          isOpen={availability.isOpen}
+          unavailableReason={availability.reason}
         />
       </div>
     </div>

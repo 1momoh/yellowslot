@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Address } from "viem";
 import { ACTIVE_CHAIN } from "@/lib/config";
 import {
@@ -32,40 +32,52 @@ export function WalletBar({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const walletRef = useRef(wallet);
+  walletRef.current = wallet;
+
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
   useEffect(() => {
     return discoverWallets(setDiscovered);
   }, []);
 
+  const activeProvider = wallet?.provider ?? null;
+
   useEffect(() => {
-    if (!wallet?.provider?.on) return;
+    if (!activeProvider?.on) return;
     const handleAccounts = (accs: unknown) => {
+      const latest = walletRef.current;
+      if (!latest || latest.provider !== activeProvider) return;
       const list = accs as string[];
       if (!list || list.length === 0) {
-        onChange(null);
+        onChangeRef.current(null);
       } else {
-        onChange({ ...wallet, account: list[0] as Address });
+        onChangeRef.current({ ...latest, account: list[0] as Address });
       }
     };
     const handleChain = (hex: unknown) => {
+      const latest = walletRef.current;
+      if (!latest || latest.provider !== activeProvider) return;
       const nextId = parseInt(String(hex), 16);
       if (!Number.isNaN(nextId)) {
-        onChange({ ...wallet, chainId: nextId });
+        onChangeRef.current({ ...latest, chainId: nextId });
       }
     };
-    wallet.provider.on("accountsChanged", handleAccounts);
-    wallet.provider.on("chainChanged", handleChain);
+    activeProvider.on("accountsChanged", handleAccounts);
+    activeProvider.on("chainChanged", handleChain);
     return () => {
-      wallet.provider.removeListener?.("accountsChanged", handleAccounts);
-      wallet.provider.removeListener?.("chainChanged", handleChain);
+      activeProvider.removeListener?.("accountsChanged", handleAccounts);
+      activeProvider.removeListener?.("chainChanged", handleChain);
     };
-  }, [wallet, onChange]);
+  }, [activeProvider]);
 
   async function handleConnect(w: DiscoveredWallet) {
     setBusy(true);
     setError(null);
     try {
       const { account, chainId } = await connectProvider(w.provider);
-      onChange({ account, chainId, provider: w.provider, walletName: w.name });
+      onChangeRef.current({ account, chainId, provider: w.provider, walletName: w.name });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -74,12 +86,24 @@ export function WalletBar({
   }
 
   async function handleSwitch() {
-    if (!wallet) return;
+    const latest = walletRef.current;
+    if (!latest) return;
     setBusy(true);
     setError(null);
     try {
-      await switchToActiveChain(wallet.provider);
-      onChange({ ...wallet, chainId: ACTIVE_CHAIN.chainId });
+      const verified = await switchToActiveChain(latest.provider);
+      const current = walletRef.current;
+      if (!current || current.provider !== latest.provider) return;
+      if (!verified.account) {
+        onChangeRef.current(null);
+        setError("Wallet disconnected during network switch.");
+        return;
+      }
+      onChangeRef.current({
+        ...current,
+        account: verified.account,
+        chainId: verified.chainId,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -92,7 +116,7 @@ export function WalletBar({
   return (
     <div
       className={compact ? "panel-inset" : "panel"}
-      style={{ display: "flex", flexDirection: "column", gap: 12 }}
+      style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}
     >
       <div
         style={{
@@ -103,12 +127,12 @@ export function WalletBar({
           flexWrap: "wrap",
         }}
       >
-        <div>
+        <div style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 600, fontSize: 14 }}>
             {wallet ? `Connected: ${wallet.walletName}` : "Browser wallet"}
           </div>
           {wallet ? (
-            <div className="mono" style={{ fontSize: 13, color: "var(--yellow)", marginTop: 2 }}>
+            <div className="mono wrap-anywhere" style={{ fontSize: 13, color: "var(--yellow)", marginTop: 2 }}>
               {shortAddress(wallet.account)} (chain {wallet.chainId})
             </div>
           ) : (
@@ -150,7 +174,7 @@ export function WalletBar({
               type="button"
               className="btn btn-ghost"
               disabled={busy}
-              onClick={() => onChange(null)}
+              onClick={() => onChangeRef.current(null)}
             >
               Disconnect
             </button>
@@ -166,7 +190,7 @@ export function WalletBar({
       )}
 
       {error && (
-        <div className="text-error" style={{ fontSize: 13 }}>
+        <div className="text-error wrap-anywhere" style={{ fontSize: 13 }}>
           {error}
         </div>
       )}

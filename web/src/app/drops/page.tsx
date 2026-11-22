@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   fetchAllDrops,
@@ -9,56 +9,127 @@ import {
   type DropSummary,
 } from "@/lib/chain";
 import { fetchAndVerifyTerms } from "@/lib/terms";
-import { useNow } from "@/lib/useNow";
+import { ACTIVE_CHAIN } from "@/lib/config";
+import { useChainNow } from "@/lib/useNow";
 import { RaffleStub, SlotStub } from "@/components/TicketStub";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
 
 type StatusFilter = "open" | "ended" | "all";
 type KindFilter = "all" | "raffle" | "slot";
 
+function dropKey(d: DropSummary): string {
+  return `${d.kind}-${d.id.toString()}`;
+}
+
 export default function DropsPage() {
-  const nowSec = useNow(1000);
   const [drops, setDrops] = useState<DropSummary[]>([]);
+  const [paused, setPaused] = useState(false);
+  const [failedCount, setFailedCount] = useState(0);
+  const [blockTimestamp, setBlockTimestamp] = useState<number | null>(null);
+  const [snapshotLocalMs, setSnapshotLocalMs] = useState<number | null>(null);
   const [descriptions, setDescriptions] = useState<Record<string, string>>({});
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const { raffles, slots } = await fetchAllDrops();
-      const combined: DropSummary[] = [...raffles, ...slots].sort((a, b) => b.endTime - a.endTime);
-      setDrops(combined);
+  const nowSec = useChainNow(blockTimestamp, snapshotLocalMs, 1000);
+  const loadSeqRef = useRef(0);
 
-      const hashes = Array.from(new Set(combined.map((d) => d.termsHash)));
-      const entries = await Promise.all(
-        hashes.map(async (h) => {
-          const v = await fetchAndVerifyTerms(h);
-          return [h, v.status === "verified" && v.doc ? v.doc.description : ""] as const;
-        })
+  const load = useCallback(async (silent = false) => {
+    const seq = ++loadSeqRef.current;
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
+    try {
+      const res = await fetchAllDrops();
+      if (seq !== loadSeqRef.current) return;
+      const combined: DropSummary[] = [...res.raffles, ...res.slots].sort(
+        (a, b) => b.endTime - a.endTime
       );
-      setDescriptions(Object.fromEntries(entries));
+      setDrops(combined);
+      setPaused(res.paused);
+      setFailedCount(res.failedCount);
+      setBlockTimestamp(res.blockTimestamp);
+      setSnapshotLocalMs(Date.now());
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (seq !== loadSeqRef.current) return;
+      if (!silent) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && !silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    load();
+    load(false);
+    const intervalId = window.setInterval(() => load(true), 20_000);
+    const onFocus = () => load(true);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", onFocus);
+    };
   }, [load]);
 
-  const filtered = drops.filter((d) => {
-    if (kindFilter !== "all" && d.kind !== kindFilter) return false;
-    const open = d.kind === "raffle" ? isRaffleOpenNow(d, nowSec) : isSlotOpenNow(d, nowSec);
-    if (statusFilter === "open") return open;
-    if (statusFilter === "ended") return !open;
-    return true;
-  });
+  const filtered = useMemo(() => {
+    return drops.filter((d) => {
+      if (kindFilter !== "all" && d.kind !== kindFilter) return false;
+      const open =
+        d.kind === "raffle"
+          ? isRaffleOpenNow(d, nowSec, paused)
+          : isSlotOpenNow(d, nowSec, paused);
+      if (statusFilter === "open") return open;
+      if (statusFilter === "ended") return !open;
+      return true;
+    });
+  }, [drops, kindFilter, statusFilter, nowSec, paused]);
+
+  // Fetch terms for visible drops independently of catalog loading
+  const visibleKeys = filtered.map(dropKey).join(",");
+  useEffect(() => {
+    if (filtered.length === 0) return;
+    let active = true;
+
+    Promise.all(
+      filtered.map(async (d) => {
+        const key = dropKey(d);
+        const expected =
+          d.kind === "raffle"
+            ? {
+                kind: "raffle" as const,
+                chainId: ACTIVE_CHAIN.chainId,
+                endTime: d.endTime,
+                maxEntrants: d.maxEntrants,
+                prizeAmount: d.prizeAmount,
+                prizeToken: d.prizeToken,
+              }
+            : {
+                kind: "slot" as const,
+                chainId: ACTIVE_CHAIN.chainId,
+                endTime: d.endTime,
+                maxSlots: d.maxSlots,
+                payToken: d.payToken,
+                price: d.price,
+              };
+        const v = await fetchAndVerifyTerms(d.termsHash, expected);
+        return [key, v.status === "verified" && v.doc ? v.doc.description : ""] as const;
+      })
+    ).then((entries) => {
+      if (!active) return;
+      setDescriptions((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
+    });
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleKeys]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
@@ -84,6 +155,27 @@ export default function DropsPage() {
         </Link>
       </div>
 
+      {paused && (
+        <div className="notice notice-error">
+          The YellowSlot contract is currently paused. New entries and claims are temporarily
+          halted.
+        </div>
+      )}
+
+      {failedCount > 0 && (
+        <div className="notice">
+          {failedCount} drop(s) failed to load from RPC. Showing available drops.{" "}
+          <button
+            type="button"
+            className="inline-link"
+            style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
+            onClick={() => load(false)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       <div
         style={{
           display: "flex",
@@ -93,7 +185,7 @@ export default function DropsPage() {
           flexWrap: "wrap",
         }}
       >
-        <div className="tab-row" role="tablist" aria-label="Filter by status">
+        <div className="tab-row" role="group" aria-label="Filter by status">
           {(
             [
               ["open", "Open"],
@@ -104,8 +196,7 @@ export default function DropsPage() {
             <button
               key={val}
               type="button"
-              role="tab"
-              aria-selected={statusFilter === val}
+              aria-pressed={statusFilter === val}
               className={`tab-btn${statusFilter === val ? " active" : ""}`}
               onClick={() => setStatusFilter(val)}
             >
@@ -114,7 +205,7 @@ export default function DropsPage() {
           ))}
         </div>
 
-        <div className="tab-row" role="tablist" aria-label="Filter by kind">
+        <div className="tab-row" role="group" aria-label="Filter by kind">
           {(
             [
               ["all", "All types"],
@@ -125,8 +216,7 @@ export default function DropsPage() {
             <button
               key={val}
               type="button"
-              role="tab"
-              aria-selected={kindFilter === val}
+              aria-pressed={kindFilter === val}
               className={`tab-btn${kindFilter === val ? " active" : ""}`}
               onClick={() => setKindFilter(val)}
             >
@@ -139,7 +229,7 @@ export default function DropsPage() {
       {loading ? (
         <StubSkeleton count={3} />
       ) : error ? (
-        <ErrorState message={error} onRetry={load} />
+        <ErrorState message={error} onRetry={() => load(false)} />
       ) : filtered.length === 0 ? (
         <EmptyState
           message={
@@ -149,23 +239,25 @@ export default function DropsPage() {
           }
         />
       ) : (
-        <div className="rack">
+        <div className="rack rack-multi">
           {filtered.map((d) =>
             d.kind === "raffle" ? (
               <RaffleStub
-                key={`r-${d.id}`}
+                key={dropKey(d)}
                 raffle={d}
                 nowSec={nowSec}
-                description={descriptions[d.termsHash]}
-                href={`/raffle?id=${d.id}`}
+                paused={paused}
+                description={descriptions[dropKey(d)]}
+                href={`/raffle?id=${d.id.toString()}`}
               />
             ) : (
               <SlotStub
-                key={`s-${d.id}`}
+                key={dropKey(d)}
                 slot={d}
                 nowSec={nowSec}
-                description={descriptions[d.termsHash]}
-                href={`/slot?id=${d.id}`}
+                paused={paused}
+                description={descriptions[dropKey(d)]}
+                href={`/slot?id=${d.id.toString()}`}
               />
             )
           )}

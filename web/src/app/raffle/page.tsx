@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -11,60 +11,129 @@ import {
   STUCK_DRAW_SECONDS,
 } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
-import { fetchRaffleDetail, isRaffleOpenNow, type RaffleDetail } from "@/lib/chain";
+import {
+  fetchRaffleDetail,
+  getRaffleAvailability,
+  type RaffleDetail,
+} from "@/lib/chain";
 import {
   displayHandle,
   formatSerial,
   formatTokenAmount,
   formatUtcDate,
+  parsePositiveBigIntId,
   shortAddress,
 } from "@/lib/format";
 import { makeWalletClient } from "@/lib/wallet";
 import { getPublicClient } from "@/lib/client";
-import { useNow } from "@/lib/useNow";
+import { useChainNow } from "@/lib/useNow";
+import type { ExpectedTermsFields, TermsVerificationResult } from "@/lib/terms";
 import { RaffleStub } from "@/components/TicketStub";
 import { TermsBadge } from "@/components/TermsBadge";
 import { BawPanel } from "@/components/BawPanel";
 import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
 
+const ENTRANT_PAGE_SIZE = 50;
+
+type TxStatus = "idle" | "pending" | "confirmed" | "reverted" | "timeout";
+
 function RaffleDetailInner() {
   const searchParams = useSearchParams();
   const idParam = searchParams.get("id");
-  const raffleId = idParam ? Number(idParam) : NaN;
+  const raffleId = parsePositiveBigIntId(idParam);
+  const raffleIdKey = raffleId?.toString() ?? "";
 
-  const nowSec = useNow(1000);
   const [raffle, setRaffle] = useState<RaffleDetail | null>(null);
+  const [snapshotLocalMs, setSnapshotLocalMs] = useState<number | null>(null);
+  const [entrantPage, setEntrantPage] = useState(0);
   const [description, setDescription] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [wallet, setWallet] = useState<ConnectedWalletState | null>(null);
   const [txBusy, setTxBusy] = useState(false);
+  const [txStatus, setTxStatus] = useState<TxStatus>("idle");
   const [txHash, setTxHash] = useState<string | null>(null);
   const [txError, setTxError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    if (!Number.isInteger(raffleId) || raffleId <= 0) {
-      setLoading(false);
-      setRaffle(null);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchRaffleDetail(raffleId);
-      setRaffle(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [raffleId]);
+  const nowSec = useChainNow(raffle?.blockTimestamp ?? null, snapshotLocalMs, 1000);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
-    load();
+    setEntrantPage(0);
+    setDescription("");
+    setTxStatus("idle");
+    setTxHash(null);
+    setTxError(null);
+  }, [raffleIdKey]);
+
+  const load = useCallback(
+    async (silent = false) => {
+      const reqId = ++reqIdRef.current;
+      if (!raffleId) {
+        setLoading(false);
+        setRaffle(null);
+        return;
+      }
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const data = await fetchRaffleDetail(
+          raffleId,
+          entrantPage * ENTRANT_PAGE_SIZE,
+          ENTRANT_PAGE_SIZE
+        );
+        if (reqId !== reqIdRef.current) return;
+        setRaffle(data);
+        setSnapshotLocalMs(Date.now());
+        setError(null);
+      } catch (err) {
+        if (reqId !== reqIdRef.current) return;
+        if (!silent) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (reqId === reqIdRef.current && !silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [raffleId, entrantPage]
+  );
+
+  useEffect(() => {
+    load(false);
+    const intervalId = window.setInterval(() => load(true), 20_000);
+    const onFocus = () => load(true);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", onFocus);
+    };
   }, [load]);
+
+  const expectedTerms: ExpectedTermsFields | undefined = useMemo(() => {
+    if (!raffle) return undefined;
+    return {
+      kind: "raffle",
+      chainId: ACTIVE_CHAIN.chainId,
+      endTime: raffle.endTime,
+      maxEntrants: raffle.maxEntrants,
+      prizeAmount: raffle.prizeAmount,
+      prizeToken: raffle.prizeToken,
+    };
+  }, [raffle]);
+
+  const handleTermsVerified = useCallback((res: TermsVerificationResult) => {
+    if (res.status === "verified" && res.doc) {
+      setDescription(res.doc.description);
+    } else {
+      setDescription("");
+    }
+  }, []);
 
   async function runAction(
     fnName:
@@ -81,15 +150,37 @@ function RaffleDetailInner() {
     setTxBusy(true);
     setTxError(null);
     setTxHash(null);
+    setTxStatus("idle");
     try {
+      const pc = getPublicClient();
       const wc = makeWalletClient(wallet.provider, wallet.account);
+
+      if (fnName === "topUpDraw") {
+        await pc.simulateContract({
+          address: ACTIVE_CHAIN.yellowSlotAddress,
+          abi: YELLOW_SLOT_ABI,
+          functionName: "topUpDraw",
+          args: [raffle.id],
+          value: value ?? 0n,
+          account: wallet.account,
+        });
+      } else {
+        await pc.simulateContract({
+          address: ACTIVE_CHAIN.yellowSlotAddress,
+          abi: YELLOW_SLOT_ABI,
+          functionName: fnName,
+          args: [raffle.id],
+          account: wallet.account,
+        });
+      }
+
       const hash =
         fnName === "topUpDraw"
           ? await wc.writeContract({
               address: ACTIVE_CHAIN.yellowSlotAddress,
               abi: YELLOW_SLOT_ABI,
               functionName: "topUpDraw",
-              args: [BigInt(raffle.id)],
+              args: [raffle.id],
               value: value ?? 0n,
               account: wallet.account,
               chain: wc.chain,
@@ -98,14 +189,31 @@ function RaffleDetailInner() {
               address: ACTIVE_CHAIN.yellowSlotAddress,
               abi: YELLOW_SLOT_ABI,
               functionName: fnName,
-              args: [BigInt(raffle.id)],
+              args: [raffle.id],
               account: wallet.account,
               chain: wc.chain,
             });
+
       setTxHash(hash);
-      const pc = getPublicClient();
-      await pc.waitForTransactionReceipt({ hash });
-      await load();
+      setTxStatus("pending");
+
+      try {
+        const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+        if (receipt.status === "reverted") {
+          setTxStatus("reverted");
+          setTxError("Transaction was mined but reverted on-chain.");
+        } else {
+          setTxStatus("confirmed");
+          await load(true);
+        }
+      } catch (waitErr) {
+        const name = (waitErr as { name?: string })?.name ?? "";
+        if (name.includes("Timeout")) {
+          setTxStatus("timeout");
+        } else {
+          setTxError(waitErr instanceof Error ? waitErr.message : String(waitErr));
+        }
+      }
     } catch (err) {
       setTxError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -113,22 +221,36 @@ function RaffleDetailInner() {
     }
   }
 
-  if (!Number.isInteger(raffleId) || raffleId <= 0) {
+  if (!raffleId) {
     return (
-      <EmptyState message="Missing or invalid raffle ID. Choose a raffle from the drops rack." showCreateLink={false} />
+      <EmptyState
+        message="Missing or invalid raffle ID. Choose a raffle from the drops rack."
+        showCreateLink={false}
+      />
     );
   }
 
   if (loading) return <StubSkeleton count={2} />;
-  if (error) return <ErrorState message={error} onRetry={load} />;
+  if (error) return <ErrorState message={error} onRetry={() => load(false)} />;
   if (!raffle) {
     return (
-      <EmptyState message={`Raffle #${raffleId} does not exist on this contract.`} showCreateLink={false} />
+      <EmptyState
+        message={`Raffle #${raffleId.toString()} does not exist on this contract.`}
+        showCreateLink={false}
+      />
     );
   }
 
-  const openNow = isRaffleOpenNow(raffle, nowSec);
-  const canRequestDraw = raffle.state === 1 && nowSec >= raffle.endTime && raffle.entrants > 0;
+  const availability = getRaffleAvailability(raffle, nowSec, raffle.paused);
+  const needsTopUp =
+    !raffle.subCanceled &&
+    !raffle.fundingError &&
+    (raffle.state === 1 || raffle.state === 2) &&
+    raffle.fundingRequired > raffle.fundingAvailable;
+  const topUpShortfall = needsTopUp ? raffle.fundingRequired - raffle.fundingAvailable : 0n;
+
+  const drawWindowOpen = raffle.state === 1 && nowSec >= raffle.endTime && raffle.entrants > 0;
+  const canRequestDraw = drawWindowOpen && !needsTopUp && !raffle.fundingError;
   const canRefundEmpty = raffle.state === 1 && nowSec >= raffle.endTime && raffle.entrants === 0;
   const canRefundUndrawn =
     raffle.state === 1 &&
@@ -140,13 +262,9 @@ function RaffleDetailInner() {
     raffle.state === 2 &&
     raffle.drawRequestedAt > 0 &&
     nowSec >= raffle.drawRequestedAt + STUCK_DRAW_SECONDS;
-  const needsTopUp =
-    (raffle.state === 1 || raffle.state === 2) &&
-    raffle.fundingRequired > raffle.fundingAvailable;
-  const topUpShortfall = needsTopUp ? raffle.fundingRequired - raffle.fundingAvailable : 0n;
 
   const hasAnyAction =
-    canRequestDraw ||
+    drawWindowOpen ||
     canRefundEmpty ||
     canRefundUndrawn ||
     canSettle ||
@@ -155,9 +273,12 @@ function RaffleDetailInner() {
     needsTopUp;
 
   const wrongChain = wallet && wallet.chainId !== ACTIVE_CHAIN.chainId;
+  const totalPages = Math.max(1, Math.ceil(raffle.entrants / ENTRANT_PAGE_SIZE));
+  const rangeStart = raffle.entrants === 0 ? 0 : raffle.entrantOffset + 1;
+  const rangeEnd = raffle.entrantOffset + raffle.entrantList.length;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 28, minWidth: 0 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <Link href="/drops" className="inline-link muted" style={{ fontSize: 14 }}>
           Back to drops
@@ -167,16 +288,20 @@ function RaffleDetailInner() {
         </span>
       </div>
 
-      <RaffleStub raffle={raffle} nowSec={nowSec} description={description} />
+      <RaffleStub
+        raffle={raffle}
+        nowSec={nowSec}
+        paused={raffle.paused}
+        description={description}
+      />
 
       <div className="detail-grid">
         {/* Left column: verified terms, winner, VRF deposit, entrants */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
           <TermsBadge
             termsHash={raffle.termsHash}
-            onVerified={(res) => {
-              if (res.status === "verified" && res.doc) setDescription(res.doc.description);
-            }}
+            expected={expectedTerms}
+            onVerified={handleTermsVerified}
           />
 
           {/* Winner block */}
@@ -261,18 +386,32 @@ function RaffleDetailInner() {
               </li>
               <li className="data-row">
                 <span className="muted">VRF subscription status</span>
-                <span className="mono tabular">
-                  {raffle.subCanceled
-                    ? "Closed (unused BNB reclaimed)"
-                    : `${formatTokenAmount(raffle.fundingAvailable)} available / ${formatTokenAmount(
-                        raffle.fundingRequired
-                      )} required`}
+                <span className="mono tabular wrap-anywhere">
+                  {raffle.subCanceled ? (
+                    "Closed (unused BNB reclaimed)"
+                  ) : raffle.fundingError ? (
+                    <span className="text-error">
+                      Unavailable (RPC error){" "}
+                      <button
+                        type="button"
+                        className="inline-link"
+                        style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
+                        onClick={() => load(false)}
+                      >
+                        Retry
+                      </button>
+                    </span>
+                  ) : (
+                    `${formatTokenAmount(raffle.fundingAvailable)} available / ${formatTokenAmount(
+                      raffle.fundingRequired
+                    )} required`
+                  )}
                 </span>
               </li>
               {raffle.vrfRequestId > 0n && (
                 <li className="data-row">
                   <span className="muted">VRF request ID</span>
-                  <span className="mono" style={{ fontSize: 12, wordBreak: "break-all" }}>
+                  <span className="mono wrap-anywhere" style={{ fontSize: 12 }}>
                     {raffle.vrfRequestId.toString()}
                   </span>
                 </li>
@@ -302,12 +441,23 @@ function RaffleDetailInner() {
             ) : (
               <>
                 <WalletBar wallet={wallet} onChange={setWallet} compact />
+                {drawWindowOpen && needsTopUp && (
+                  <div className="notice">
+                    VRF subscription is short by {formatTokenAmount(topUpShortfall, undefined, { exact: true })}.
+                    Top up VRF funding before requesting the draw.
+                  </div>
+                )}
+                {drawWindowOpen && raffle.fundingError && (
+                  <div className="notice notice-error">
+                    Could not verify VRF funding balance. Refresh before requesting the draw.
+                  </div>
+                )}
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-                  {canRequestDraw && (
+                  {drawWindowOpen && (
                     <button
                       type="button"
                       className="btn btn-primary"
-                      disabled={!wallet || !!wrongChain || txBusy}
+                      disabled={!wallet || !!wrongChain || txBusy || !canRequestDraw}
                       onClick={() => runAction("requestDraw")}
                     >
                       Request draw (VRF)
@@ -370,13 +520,17 @@ function RaffleDetailInner() {
                       disabled={!wallet || !!wrongChain || txBusy}
                       onClick={() => runAction("topUpDraw", topUpShortfall)}
                     >
-                      Top up VRF ({formatTokenAmount(topUpShortfall)})
+                      Top up VRF ({formatTokenAmount(topUpShortfall, undefined, { exact: true })})
                     </button>
                   )}
                 </div>
+
                 {txHash && (
-                  <div className="notice">
-                    Transaction sent:{" "}
+                  <div className={txStatus === "reverted" ? "notice notice-error" : "notice"}>
+                    {txStatus === "pending" && "Transaction pending confirmation: "}
+                    {txStatus === "confirmed" && "Transaction confirmed: "}
+                    {txStatus === "reverted" && "Transaction reverted on-chain: "}
+                    {txStatus === "timeout" && "Still pending (timed out waiting for receipt): "}
                     <a
                       href={explorerTxUrl(txHash)}
                       target="_blank"
@@ -394,64 +548,138 @@ function RaffleDetailInner() {
 
           {/* Entrants list */}
           <section className="panel">
-            <h2 className="display" style={{ fontSize: 28, marginBottom: 10 }}>
-              Entrants ({raffle.entrants})
-            </h2>
-            {raffle.entrantList.length === 0 ? (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "baseline",
+                justifyContent: "space-between",
+                gap: 12,
+                flexWrap: "wrap",
+                marginBottom: 10,
+              }}
+            >
+              <h2 className="display" style={{ fontSize: 28 }}>
+                Entrants ({raffle.entrants})
+              </h2>
+              {raffle.entrants > 0 && (
+                <span className="mono muted" style={{ fontSize: 12 }}>
+                  Showing {rangeStart}–{rangeEnd} of {raffle.entrants}
+                </span>
+              )}
+            </div>
+
+            {raffle.logsError && (
+              <div className="notice" style={{ marginBottom: 12 }}>
+                Some event logs could not be loaded from RPC; transaction links may be incomplete.{" "}
+                <button
+                  type="button"
+                  className="inline-link"
+                  style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
+                  onClick={() => load(false)}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {raffle.entrants === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: 14 }}>
                 No agents have entered yet.
               </p>
             ) : (
-              <ul className="data-list">
-                {raffle.entrantList.map((e) => (
-                  <li key={`${e.index}-${e.labelhash}`} className="data-row" style={{ fontSize: 14 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                      <span className="mono muted" style={{ fontSize: 12 }}>
-                        #{e.index + 1}
-                      </span>
-                      {e.handle ? (
-                        <Link
-                          href={`/id?h=${encodeURIComponent(e.handle)}`}
-                          className="mono text-yellow inline-link"
-                          style={{ fontWeight: 600 }}
-                        >
-                          {displayHandle(e.handle)}
-                        </Link>
-                      ) : (
-                        <span className="mono">{shortAddress(e.agent)}</span>
-                      )}
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                      <a
-                        href={explorerAddressUrl(e.agent)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mono muted inline-link"
-                        style={{ fontSize: 12 }}
-                      >
-                        {shortAddress(e.agent)}
-                      </a>
-                      {e.txHash && (
+              <>
+                <ul className="data-list">
+                  {raffle.entrantList.map((e) => (
+                    <li
+                      key={`${e.index}-${e.labelhash}`}
+                      className="data-row"
+                      style={{ fontSize: 14 }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                        <span className="mono muted" style={{ fontSize: 12 }}>
+                          #{e.index + 1}
+                        </span>
+                        {e.handle ? (
+                          <Link
+                            href={`/id?h=${encodeURIComponent(e.handle)}`}
+                            className="mono text-yellow inline-link"
+                            style={{ fontWeight: 600 }}
+                          >
+                            {displayHandle(e.handle)}
+                          </Link>
+                        ) : (
+                          <span className="mono">{shortAddress(e.agent)}</span>
+                        )}
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
                         <a
-                          href={explorerTxUrl(e.txHash)}
+                          href={explorerAddressUrl(e.agent)}
                           target="_blank"
                           rel="noreferrer"
                           className="mono muted inline-link"
                           style={{ fontSize: 12 }}
                         >
-                          Tx
+                          {shortAddress(e.agent)}
                         </a>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
+                        {e.txHash && (
+                          <a
+                            href={explorerTxUrl(e.txHash)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mono muted inline-link"
+                            style={{ fontSize: 12 }}
+                          >
+                            Tx
+                          </a>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+
+                {totalPages > 1 && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      marginTop: 14,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={entrantPage === 0}
+                      onClick={() => setEntrantPage((p) => Math.max(0, p - 1))}
+                    >
+                      Previous
+                    </button>
+                    <span className="mono muted" style={{ fontSize: 12 }}>
+                      Page {entrantPage + 1} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={entrantPage + 1 >= totalPages}
+                      onClick={() => setEntrantPage((p) => Math.min(totalPages - 1, p + 1))}
+                    >
+                      Next
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </section>
         </div>
 
         {/* Right column: Enter with your agent */}
-        <BawPanel kind="raffle" dropId={raffle.id} isOpen={openNow && !raffle.paused} />
+        <BawPanel
+          kind="raffle"
+          dropId={raffle.id}
+          isOpen={availability.isOpen}
+          unavailableReason={availability.reason}
+        />
       </div>
     </div>
   );

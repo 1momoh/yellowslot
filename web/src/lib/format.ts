@@ -1,4 +1,4 @@
-import { formatUnits } from "viem";
+import { formatUnits, maxUint256, parseUnits } from "viem";
 import { ACTIVE_CHAIN, tokenSymbol, ZERO_ADDRESS } from "./config";
 
 export const RAFFLE_STATES = [
@@ -16,9 +16,24 @@ export function raffleStateName(state: number): RaffleStateName {
   return RAFFLE_STATES[state] ?? "None";
 }
 
-export function raffleStampLabel(state: number, endTime: number, nowSec: number): string {
+export function raffleStampLabel(
+  state: number,
+  endTime: number,
+  nowSec: number,
+  opts?: { entrants?: number; maxEntrants?: number; paused?: boolean; tokenAllowed?: boolean }
+): string {
   if (state === 1) {
-    return nowSec >= endTime ? "Awaiting draw" : "Open";
+    if (opts?.paused) return "Paused";
+    if (opts?.tokenAllowed === false) return "Delisted";
+    if (nowSec >= endTime) return "Awaiting draw";
+    if (
+      opts?.entrants !== undefined &&
+      opts?.maxEntrants !== undefined &&
+      opts.entrants >= opts.maxEntrants
+    ) {
+      return "Full";
+    }
+    return "Open";
   }
   if (state === 2) return "Drawing";
   if (state === 3) return "Drawn";
@@ -32,17 +47,45 @@ export function slotStampLabel(
   claimed: number,
   maxSlots: number,
   endTime: number,
-  nowSec: number
+  nowSec: number,
+  opts?: { paused?: boolean; tokenAllowed?: boolean }
 ): string {
   if (closed) return "Closed";
   if (claimed >= maxSlots) return "Sold out";
+  if (opts?.paused) return "Paused";
+  if (opts?.tokenAllowed === false) return "Delisted";
   if (nowSec >= endTime) return "Ended";
   return "Open";
 }
 
 export function formatSerial(kind: "raffle" | "slot", id: number | bigint): string {
   const prefix = kind === "raffle" ? "YS-R" : "YS-S";
-  return `${prefix}-${String(id).padStart(4, "0")}`;
+  return `${prefix}-${id.toString().padStart(4, "0")}`;
+}
+
+export function parsePositiveBigIntId(raw: string | null | undefined): bigint | null {
+  if (!raw) return null;
+  if (!/^[1-9]\d*$/.test(raw)) return null;
+  try {
+    const value = BigInt(raw);
+    return value > 0n ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseStrictDecimal(input: string, decimals = 18): bigint | null {
+  const trimmed = input.trim();
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) return null;
+  const parts = trimmed.split(".");
+  if (parts.length === 2 && parts[1].length > decimals) return null;
+  try {
+    const parsed = parseUnits(trimmed, decimals);
+    if (parsed <= 0n || parsed > maxUint256) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 export function shortAddress(address: string): string {
@@ -65,15 +108,53 @@ export function displayHandle(handle: string): string {
   return clean ? `${clean}.ai` : "";
 }
 
-export function formatTokenAmount(amount: bigint, token: string = ZERO_ADDRESS): string {
-  const decimals =
-    token.toLowerCase() === ZERO_ADDRESS ? ACTIVE_CHAIN.nativeDecimals : ACTIVE_CHAIN.usdtDecimals;
+export function formatTokenAmount(
+  amount: bigint,
+  token: string = ZERO_ADDRESS,
+  options?: { exact?: boolean; decimals?: number }
+): string {
+  const lower = token.toLowerCase();
+  const isNative = lower === ZERO_ADDRESS;
+  const isKnownUsdt = Boolean(
+    ACTIVE_CHAIN.usdtAddress && lower === ACTIVE_CHAIN.usdtAddress.toLowerCase()
+  );
+
+  let decimals: number | null = options?.decimals ?? null;
+  if (decimals === null) {
+    if (isNative) {
+      decimals = ACTIVE_CHAIN.nativeDecimals;
+    } else if (isKnownUsdt) {
+      decimals = ACTIVE_CHAIN.usdtDecimals;
+    }
+  }
+
+  const symbol = tokenSymbol(token);
+  if (decimals === null) {
+    return `${amount.toString()} raw units (${symbol})`;
+  }
+
   const raw = formatUnits(amount, decimals);
   const [whole, frac] = raw.split(".");
-  if (!frac) return `${whole} ${tokenSymbol(token)}`;
-  const trimmed = frac.slice(0, 6).replace(/0+$/, "");
-  const formatted = trimmed ? `${whole}.${trimmed}` : whole;
-  return `${formatted} ${tokenSymbol(token)}`;
+  if (!frac) return `${whole} ${symbol}`;
+
+  const fullTrimmed = frac.replace(/0+$/, "");
+  if (!fullTrimmed) return `${whole} ${symbol}`;
+
+  if (options?.exact) {
+    return `${whole}.${fullTrimmed} ${symbol}`;
+  }
+
+  const sixTrimmed = frac.slice(0, 6).replace(/0+$/, "");
+  if (sixTrimmed) {
+    return `${whole}.${sixTrimmed} ${symbol}`;
+  }
+
+  // Positive sub-1e-6 amount: never truncate to "0"
+  if (amount > 0n && whole === "0") {
+    return `${whole}.${fullTrimmed} ${symbol}`;
+  }
+
+  return `${whole} ${symbol}`;
 }
 
 export function formatCountdown(endTimeSec: number, nowSec: number): string {

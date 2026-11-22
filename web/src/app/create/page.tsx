@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { parseEther } from "viem";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { parseEventLogs } from "viem";
 import {
   ACTIVE_CHAIN,
   explorerTxUrl,
@@ -11,15 +12,31 @@ import {
   ZERO_ADDRESS,
 } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
-import { fetchCurrentDrawDeposit, fetchNativeCredits } from "@/lib/chain";
+import {
+  fetchCurrentDrawDeposit,
+  fetchLatestBlockTimestamp,
+  fetchNativeCredits,
+} from "@/lib/chain";
 import { buildRaffleTerms, buildSlotTerms } from "@/lib/terms";
-import { formatTokenAmount, formatUtcDate, shortAddress } from "@/lib/format";
+import {
+  formatTokenAmount,
+  formatUtcDate,
+  parseStrictDecimal,
+  shortAddress,
+} from "@/lib/format";
 import { makeWalletClient } from "@/lib/wallet";
 import { getPublicClient } from "@/lib/client";
 import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
 import { CopyBlock } from "@/components/CopyBlock";
 
 type CreateTab = "raffle" | "free-slots" | "paid-slots";
+type TxStatus = "idle" | "pending" | "confirmed" | "reverted" | "timeout";
+
+const CREATE_TABS: readonly { id: CreateTab; label: string }[] = [
+  { id: "raffle", label: "Raffle" },
+  { id: "free-slots", label: "Free slots" },
+  { id: "paid-slots", label: "Paid slots" },
+];
 
 const DURATION_PRESETS = [
   { label: "1 hour", hours: 1 },
@@ -28,13 +45,22 @@ const DURATION_PRESETS = [
   { label: "7 days", hours: 168 },
 ] as const;
 
+const MAX_HOURS = Math.floor(MAX_DURATION_SECONDS / 3600);
+
 export default function CreatePage() {
   const [tab, setTab] = useState<CreateTab>("raffle");
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [wallet, setWallet] = useState<ConnectedWalletState | null>(null);
 
   const [drawDeposit, setDrawDeposit] = useState<bigint | null>(null);
+  const [depositLoading, setDepositLoading] = useState(false);
   const [depositError, setDepositError] = useState<string | null>(null);
+  const [depositNotice, setDepositNotice] = useState<string | null>(null);
   const [credits, setCredits] = useState<bigint>(0n);
+
+  // Latest on-chain block timestamp for previewing expiry
+  const [chainBaseSec, setChainBaseSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const [hasChainClock, setHasChainClock] = useState(false);
 
   // Shared form fields
   const [durationHours, setDurationHours] = useState<string>("72");
@@ -44,72 +70,82 @@ export default function CreatePage() {
   const [slotPriceStr, setSlotPriceStr] = useState<string>("0.0001");
   const [maxSlotsStr, setMaxSlotsStr] = useState<string>("100");
 
-  // Snapshotted timestamp for previewing terms; updated when user edits or submits
-  const [baseSec, setBaseSec] = useState<number>(() => Math.floor(Date.now() / 1000));
-
   // Submission state
   const [submitting, setSubmitting] = useState(false);
+  const [txStatus, setTxStatus] = useState<TxStatus>("idle");
   const [txHash, setTxHash] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [createdTerms, setCreatedTerms] = useState<{ canonical: string; hash: string } | null>(null);
+  const [createdDropHref, setCreatedDropHref] = useState<string | null>(null);
+  const [createdTerms, setCreatedTerms] = useState<{
+    canonical: string;
+    hash: string;
+    endTime: number;
+    valueSentWei?: bigint;
+  } | null>(null);
 
-  const loadDeposit = useCallback(async () => {
+  const loadChainQuote = useCallback(async () => {
+    setDepositLoading(true);
     setDepositError(null);
     try {
-      const dep = await fetchCurrentDrawDeposit();
+      const [dep, block] = await Promise.all([
+        fetchCurrentDrawDeposit(),
+        fetchLatestBlockTimestamp(),
+      ]);
       setDrawDeposit(dep);
+      setChainBaseSec(block.blockTimestamp);
+      setHasChainClock(true);
     } catch (err) {
       setDepositError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDepositLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadDeposit();
-  }, [loadDeposit]);
+    loadChainQuote();
+  }, [loadChainQuote]);
+
+  const refreshCredits = useCallback(async (account: `0x${string}`) => {
+    try {
+      const next = await fetchNativeCredits(account);
+      setCredits(next);
+    } catch {
+      // keep existing value on transient read error
+    }
+  }, []);
 
   useEffect(() => {
     if (!wallet) {
       setCredits(0n);
       return;
     }
-    fetchNativeCredits(wallet.account)
-      .then(setCredits)
-      .catch(() => setCredits(0n));
-  }, [wallet]);
+    refreshCredits(wallet.account);
+  }, [wallet, refreshCredits]);
 
-  const parsedHours = Number(durationHours);
+  // Single duration validation rule: integer hours from 1 to 720 (30 days)
+  const trimmedHours = durationHours.trim();
+  const parsedHours = /^\d+$/.test(trimmedHours) ? Number(trimmedHours) : NaN;
   const validDuration =
-    Number.isFinite(parsedHours) &&
-    parsedHours > 0 &&
-    parsedHours * 3600 <= MAX_DURATION_SECONDS;
-  const endTime = validDuration ? baseSec + Math.round(parsedHours * 3600) : baseSec + 3600;
+    Number.isInteger(parsedHours) && parsedHours >= 1 && parsedHours <= MAX_HOURS;
+  const endTime = validDuration ? chainBaseSec + parsedHours * 3600 : chainBaseSec + 3600;
 
-  const parsedPrizeWei = useMemo(() => {
-    try {
-      const v = parseEther(prizeAmountStr.trim() || "0");
-      return v > 0n ? v : null;
-    } catch {
-      return null;
-    }
-  }, [prizeAmountStr]);
+  const parsedPrizeWei = useMemo(
+    () => parseStrictDecimal(prizeAmountStr, ACTIVE_CHAIN.nativeDecimals),
+    [prizeAmountStr]
+  );
 
   const parsedSlotPriceWei = useMemo(() => {
     if (tab === "free-slots") return 0n;
-    try {
-      const v = parseEther(slotPriceStr.trim() || "0");
-      return v > 0n ? v : null;
-    } catch {
-      return null;
-    }
+    return parseStrictDecimal(slotPriceStr, ACTIVE_CHAIN.nativeDecimals);
   }, [tab, slotPriceStr]);
 
-  const parsedMaxEntrants = Number(maxEntrantsStr);
+  const parsedMaxEntrants = /^\d+$/.test(maxEntrantsStr.trim()) ? Number(maxEntrantsStr.trim()) : NaN;
   const validMaxEntrants =
     Number.isInteger(parsedMaxEntrants) &&
     parsedMaxEntrants >= 1 &&
     parsedMaxEntrants <= MAX_ENTRANTS;
 
-  const parsedMaxSlots = Number(maxSlotsStr);
+  const parsedMaxSlots = /^\d+$/.test(maxSlotsStr.trim()) ? Number(maxSlotsStr.trim()) : NaN;
   const validMaxSlots =
     Number.isInteger(parsedMaxSlots) && parsedMaxSlots >= 1 && parsedMaxSlots <= MAX_SLOTS;
 
@@ -164,19 +200,35 @@ export default function CreatePage() {
     URL.revokeObjectURL(url);
   }
 
+  function handleTabKeyDown(e: React.KeyboardEvent, idx: number) {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % CREATE_TABS.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + CREATE_TABS.length) % CREATE_TABS.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = CREATE_TABS.length - 1;
+
+    if (nextIdx !== null) {
+      e.preventDefault();
+      const nextTab = CREATE_TABS[nextIdx].id;
+      setTab(nextTab);
+      setSubmitError(null);
+      setDepositNotice(null);
+      tabRefs.current[nextIdx]?.focus();
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!wallet || wrongChain) return;
     setSubmitError(null);
+    setDepositNotice(null);
     setTxHash(null);
+    setTxStatus("idle");
     setCreatedTerms(null);
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    setBaseSec(nowSec);
-    const freshEndTime = nowSec + Math.round(parsedHours * 3600);
+    setCreatedDropHref(null);
 
     if (!validDuration) {
-      setSubmitError("Duration must be between 1 minute and 30 days.");
+      setSubmitError(`Duration must be a whole number of hours between 1 and ${MAX_HOURS} (30 days).`);
       return;
     }
     if (!description.trim()) {
@@ -186,12 +238,36 @@ export default function CreatePage() {
 
     setSubmitting(true);
     try {
+      const pc = getPublicClient();
       const wc = makeWalletClient(wallet.provider, wallet.account);
 
+      // Compute endTime from latest on-chain block timestamp
+      const { blockTimestamp } = await fetchLatestBlockTimestamp();
+      setChainBaseSec(blockTimestamp);
+      setHasChainClock(true);
+      const freshEndTime = blockTimestamp + parsedHours * 3600;
+
       if (tab === "raffle") {
-        if (!parsedPrizeWei) throw new Error("Enter a prize amount greater than 0.");
-        if (!validMaxEntrants) throw new Error(`Max entrants must be between 1 and ${MAX_ENTRANTS}.`);
+        if (!parsedPrizeWei) {
+          throw new Error("Enter a valid positive prize amount with at most 18 decimals.");
+        }
+        if (!validMaxEntrants) {
+          throw new Error(`Max entrants must be between 1 and ${MAX_ENTRANTS}.`);
+        }
+
+        // Re-read currentDrawDeposit right before sending
         const liveDeposit = await fetchCurrentDrawDeposit();
+        if (drawDeposit !== null && liveDeposit !== drawDeposit) {
+          setDrawDeposit(liveDeposit);
+          setDepositNotice(
+            `VRF deposit updated on-chain from ${formatTokenAmount(drawDeposit, ZERO_ADDRESS, {
+              exact: true,
+            })} to ${formatTokenAmount(liveDeposit, ZERO_ADDRESS, {
+              exact: true,
+            })}. Review the updated total and submit again.`
+          );
+          return;
+        }
         setDrawDeposit(liveDeposit);
 
         const built = buildRaffleTerms({
@@ -201,6 +277,23 @@ export default function CreatePage() {
           maxEntrants: parsedMaxEntrants,
           prizeAmountWei: parsedPrizeWei,
           prizeToken: ZERO_ADDRESS,
+        });
+
+        const exactValue = parsedPrizeWei + liveDeposit;
+
+        await pc.simulateContract({
+          address: ACTIVE_CHAIN.yellowSlotAddress,
+          abi: YELLOW_SLOT_ABI,
+          functionName: "createRaffle",
+          args: [
+            ZERO_ADDRESS,
+            parsedPrizeWei,
+            BigInt(freshEndTime),
+            parsedMaxEntrants,
+            built.hash,
+          ],
+          value: exactValue,
+          account: wallet.account,
         });
 
         const hash = await wc.writeContract({
@@ -214,20 +307,52 @@ export default function CreatePage() {
             parsedMaxEntrants,
             built.hash,
           ],
-          value: parsedPrizeWei + liveDeposit,
+          value: exactValue,
           account: wallet.account,
           chain: wc.chain,
         });
 
         setTxHash(hash);
-        setCreatedTerms({ canonical: built.canonical, hash: built.hash });
-        const pc = getPublicClient();
-        await pc.waitForTransactionReceipt({ hash });
+        setTxStatus("pending");
+
+        try {
+          const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+          if (receipt.status === "reverted") {
+            setTxStatus("reverted");
+            setSubmitError("Transaction was mined but reverted on-chain. No raffle was created.");
+            return;
+          }
+          setTxStatus("confirmed");
+          setCreatedTerms({
+            canonical: built.canonical,
+            hash: built.hash,
+            endTime: freshEndTime,
+            valueSentWei: exactValue,
+          });
+          const events = parseEventLogs({
+            abi: YELLOW_SLOT_ABI,
+            eventName: "RaffleCreated",
+            logs: receipt.logs,
+          });
+          const newId = events[0]?.args?.id;
+          if (typeof newId === "bigint") {
+            setCreatedDropHref(`/raffle?id=${newId.toString()}`);
+          }
+        } catch (waitErr) {
+          const name = (waitErr as { name?: string })?.name ?? "";
+          if (name.includes("Timeout")) {
+            setTxStatus("timeout");
+          } else {
+            throw waitErr;
+          }
+        }
       } else {
         if (parsedSlotPriceWei === null) {
-          throw new Error("Enter a valid slot price greater than 0.");
+          throw new Error("Enter a valid positive slot price with at most 18 decimals.");
         }
-        if (!validMaxSlots) throw new Error(`Max slots must be between 1 and ${MAX_SLOTS}.`);
+        if (!validMaxSlots) {
+          throw new Error(`Max slots must be between 1 and ${MAX_SLOTS}.`);
+        }
 
         const built = buildSlotTerms({
           chainId: ACTIVE_CHAIN.chainId,
@@ -236,6 +361,20 @@ export default function CreatePage() {
           maxSlots: parsedMaxSlots,
           payToken: ZERO_ADDRESS,
           priceWei: parsedSlotPriceWei,
+        });
+
+        await pc.simulateContract({
+          address: ACTIVE_CHAIN.yellowSlotAddress,
+          abi: YELLOW_SLOT_ABI,
+          functionName: "createSlotDrop",
+          args: [
+            ZERO_ADDRESS,
+            parsedSlotPriceWei,
+            parsedMaxSlots,
+            BigInt(freshEndTime),
+            built.hash,
+          ],
+          account: wallet.account,
         });
 
         const hash = await wc.writeContract({
@@ -254,9 +393,38 @@ export default function CreatePage() {
         });
 
         setTxHash(hash);
-        setCreatedTerms({ canonical: built.canonical, hash: built.hash });
-        const pc = getPublicClient();
-        await pc.waitForTransactionReceipt({ hash });
+        setTxStatus("pending");
+
+        try {
+          const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+          if (receipt.status === "reverted") {
+            setTxStatus("reverted");
+            setSubmitError("Transaction was mined but reverted on-chain. No slot drop was created.");
+            return;
+          }
+          setTxStatus("confirmed");
+          setCreatedTerms({
+            canonical: built.canonical,
+            hash: built.hash,
+            endTime: freshEndTime,
+          });
+          const events = parseEventLogs({
+            abi: YELLOW_SLOT_ABI,
+            eventName: "SlotDropCreated",
+            logs: receipt.logs,
+          });
+          const newId = events[0]?.args?.id;
+          if (typeof newId === "bigint") {
+            setCreatedDropHref(`/slot?id=${newId.toString()}`);
+          }
+        } catch (waitErr) {
+          const name = (waitErr as { name?: string })?.name ?? "";
+          if (name.includes("Timeout")) {
+            setTxStatus("timeout");
+          } else {
+            throw waitErr;
+          }
+        }
       }
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : String(err));
@@ -269,8 +437,20 @@ export default function CreatePage() {
     if (!wallet || wrongChain || credits === 0n) return;
     setSubmitting(true);
     setSubmitError(null);
+    setTxHash(null);
+    setTxStatus("idle");
     try {
+      const pc = getPublicClient();
       const wc = makeWalletClient(wallet.provider, wallet.account);
+
+      await pc.simulateContract({
+        address: ACTIVE_CHAIN.yellowSlotAddress,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "withdraw",
+        args: [ZERO_ADDRESS],
+        account: wallet.account,
+      });
+
       const hash = await wc.writeContract({
         address: ACTIVE_CHAIN.yellowSlotAddress,
         abi: YELLOW_SLOT_ABI,
@@ -280,9 +460,25 @@ export default function CreatePage() {
         chain: wc.chain,
       });
       setTxHash(hash);
-      const pc = getPublicClient();
-      await pc.waitForTransactionReceipt({ hash });
-      setCredits(0n);
+      setTxStatus("pending");
+
+      try {
+        const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+        if (receipt.status === "reverted") {
+          setTxStatus("reverted");
+          setSubmitError("Withdraw transaction reverted on-chain.");
+        } else {
+          setTxStatus("confirmed");
+          await refreshCredits(wallet.account);
+        }
+      } catch (waitErr) {
+        const name = (waitErr as { name?: string })?.name ?? "";
+        if (name.includes("Timeout")) {
+          setTxStatus("timeout");
+        } else {
+          throw waitErr;
+        }
+      }
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -291,7 +487,7 @@ export default function CreatePage() {
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 28, minWidth: 0 }}>
       <div>
         <h1 className="display" style={{ fontSize: "clamp(44px, 6vw, 64px)" }}>
           Create a drop
@@ -319,7 +515,7 @@ export default function CreatePage() {
           <div>
             <div style={{ fontWeight: 600 }}>Available credits to withdraw</div>
             <div className="mono text-yellow tabular" style={{ fontSize: 18 }}>
-              {formatTokenAmount(credits)}
+              {formatTokenAmount(credits, ZERO_ADDRESS, { exact: true })}
             </div>
           </div>
           <button
@@ -334,32 +530,46 @@ export default function CreatePage() {
       )}
 
       <div className="tab-row" role="tablist" aria-label="Drop type">
-        {(
-          [
-            ["raffle", "Raffle"],
-            ["free-slots", "Free slots"],
-            ["paid-slots", "Paid slots"],
-          ] as const
-        ).map(([val, label]) => (
-          <button
-            key={val}
-            type="button"
-            role="tab"
-            aria-selected={tab === val}
-            className={`tab-btn${tab === val ? " active" : ""}`}
-            onClick={() => {
-              setTab(val);
-              setSubmitError(null);
-            }}
-          >
-            {label}
-          </button>
-        ))}
+        {CREATE_TABS.map((t, idx) => {
+          const selected = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              ref={(el) => {
+                tabRefs.current[idx] = el;
+              }}
+              id={`tab-${t.id}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls="create-drop-tabpanel"
+              tabIndex={selected ? 0 : -1}
+              className={`tab-btn${selected ? " active" : ""}`}
+              onClick={() => {
+                setTab(t.id);
+                setSubmitError(null);
+                setDepositNotice(null);
+              }}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
+            >
+              {t.label}
+            </button>
+          );
+        })}
       </div>
 
-      <div className="detail-grid">
+      <div
+        id="create-drop-tabpanel"
+        role="tabpanel"
+        aria-labelledby={`tab-${tab}`}
+        className="detail-grid"
+      >
         {/* Form */}
-        <form onSubmit={handleSubmit} className="panel" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        <form
+          onSubmit={handleSubmit}
+          className="panel"
+          style={{ display: "flex", flexDirection: "column", gap: 18 }}
+        >
           {tab === "raffle" && (
             <>
               <div className="field">
@@ -370,13 +580,13 @@ export default function CreatePage() {
                   <option value="native">{ACTIVE_CHAIN.nativeSymbol} (native)</option>
                 </select>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  USDT is disabled on testnet preview and enabled on BSC mainnet.
+                  Native {ACTIVE_CHAIN.nativeSymbol} only for now.
                 </span>
               </div>
 
               <div className="field">
                 <label className="field-label" htmlFor="prize-amount">
-                  Prize amount ({ACTIVE_CHAIN.nativeSymbol})
+                  Prize amount ({ACTIVE_CHAIN.nativeSymbol}, up to 18 decimals)
                 </label>
                 <input
                   id="prize-amount"
@@ -388,6 +598,11 @@ export default function CreatePage() {
                   placeholder="0.005"
                   required
                 />
+                {prizeAmountStr.trim() !== "" && parsedPrizeWei === null && (
+                  <span className="text-error" style={{ fontSize: 12 }}>
+                    Enter a positive plain decimal with at most 18 decimal places.
+                  </span>
+                )}
               </div>
 
               <div className="field">
@@ -399,6 +614,7 @@ export default function CreatePage() {
                   type="number"
                   min={1}
                   max={MAX_ENTRANTS}
+                  step={1}
                   className="input input-mono"
                   value={maxEntrantsStr}
                   onChange={(e) => setMaxEntrantsStr(e.target.value)}
@@ -420,14 +636,14 @@ export default function CreatePage() {
                       <option value="native">{ACTIVE_CHAIN.nativeSymbol} (native)</option>
                     </select>
                     <span className="muted" style={{ fontSize: 12 }}>
-                      USDT is disabled on testnet preview. Native BNB is one-call for agents (no
-                      approve step).
+                      Native {ACTIVE_CHAIN.nativeSymbol} only for now (single-call claim for agents,
+                      no approve step).
                     </span>
                   </div>
 
                   <div className="field">
                     <label className="field-label" htmlFor="slot-price">
-                      Price per slot ({ACTIVE_CHAIN.nativeSymbol})
+                      Price per slot ({ACTIVE_CHAIN.nativeSymbol}, up to 18 decimals)
                     </label>
                     <input
                       id="slot-price"
@@ -439,6 +655,11 @@ export default function CreatePage() {
                       placeholder="0.0001"
                       required
                     />
+                    {slotPriceStr.trim() !== "" && parsedSlotPriceWei === null && (
+                      <span className="text-error" style={{ fontSize: 12 }}>
+                        Enter a positive plain decimal with at most 18 decimal places.
+                      </span>
+                    )}
                   </div>
                 </>
               )}
@@ -452,6 +673,7 @@ export default function CreatePage() {
                   type="number"
                   min={1}
                   max={MAX_SLOTS}
+                  step={1}
                   className="input input-mono"
                   value={maxSlotsStr}
                   onChange={(e) => setMaxSlotsStr(e.target.value)}
@@ -464,18 +686,15 @@ export default function CreatePage() {
           {/* Duration */}
           <div className="field">
             <label className="field-label" htmlFor="duration-hours">
-              Duration in hours (max 30 days / 720 hours)
+              Duration in whole hours (1 to {MAX_HOURS} hours / 30 days)
             </label>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
               {DURATION_PRESETS.map((p) => (
                 <button
                   key={p.hours}
                   type="button"
-                  className={`btn btn-sm${Number(durationHours) === p.hours ? " btn-primary" : ""}`}
-                  onClick={() => {
-                    setDurationHours(String(p.hours));
-                    setBaseSec(Math.floor(Date.now() / 1000));
-                  }}
+                  className={`btn btn-sm${parsedHours === p.hours ? " btn-primary" : ""}`}
+                  onClick={() => setDurationHours(String(p.hours))}
                 >
                   {p.label}
                 </button>
@@ -485,18 +704,16 @@ export default function CreatePage() {
               id="duration-hours"
               type="number"
               min={1}
-              max={720}
+              max={MAX_HOURS}
               step={1}
               className="input input-mono"
               value={durationHours}
-              onChange={(e) => {
-                setDurationHours(e.target.value);
-                setBaseSec(Math.floor(Date.now() / 1000));
-              }}
+              onChange={(e) => setDurationHours(e.target.value)}
               required
             />
             <span className="muted mono" style={{ fontSize: 12 }}>
-              Estimated close: {formatUtcDate(endTime)}
+              Estimated close ({hasChainClock ? "from latest chain block" : "syncing chain clock"}):{" "}
+              {formatUtcDate(endTime)}
             </span>
           </div>
 
@@ -522,16 +739,43 @@ export default function CreatePage() {
           {/* Cost breakdown for raffles */}
           {tab === "raffle" && (
             <div className="panel-inset" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 14, flexWrap: "wrap" }}>
                 <span className="muted">Prize escrow</span>
                 <span className="mono tabular">
-                  {parsedPrizeWei ? formatTokenAmount(parsedPrizeWei) : "—"}
+                  {parsedPrizeWei
+                    ? formatTokenAmount(parsedPrizeWei, ZERO_ADDRESS, { exact: true })
+                    : "—"}
                 </span>
               </div>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14 }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 12,
+                  fontSize: 14,
+                  flexWrap: "wrap",
+                }}
+              >
                 <span className="muted">VRF deposit (from currentDrawDeposit)</span>
-                <span className="mono tabular">
-                  {drawDeposit !== null ? formatTokenAmount(drawDeposit) : depositError ? "RPC error" : "Loading…"}
+                <span className="mono tabular" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  {drawDeposit !== null ? (
+                    formatTokenAmount(drawDeposit, ZERO_ADDRESS, { exact: true })
+                  ) : depositError ? (
+                    <>
+                      <span className="text-error">RPC error</span>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={depositLoading}
+                        onClick={loadChainQuote}
+                      >
+                        Retry quote
+                      </button>
+                    </>
+                  ) : (
+                    "Loading…"
+                  )}
                 </span>
               </div>
               <p className="muted" style={{ margin: "2px 0", fontSize: 12 }}>
@@ -542,19 +786,24 @@ export default function CreatePage() {
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
+                  gap: 12,
                   paddingTop: 8,
                   borderTop: "1px solid var(--border-soft)",
                   fontWeight: 600,
+                  flexWrap: "wrap",
                 }}
               >
                 <span>Total to send</span>
                 <span className="mono text-yellow tabular">
-                  {totalToSend !== null ? formatTokenAmount(totalToSend) : "—"}
+                  {totalToSend !== null
+                    ? formatTokenAmount(totalToSend, ZERO_ADDRESS, { exact: true })
+                    : "—"}
                 </span>
               </div>
             </div>
           )}
 
+          {depositNotice && <div className="notice">{depositNotice}</div>}
           {submitError && <div className="notice notice-error">{submitError}</div>}
 
           <button
@@ -564,11 +813,15 @@ export default function CreatePage() {
               !wallet ||
               !!wrongChain ||
               submitting ||
-              (tab === "raffle" && (drawDeposit === null || !parsedPrizeWei))
+              !validDuration ||
+              (tab === "raffle" && (drawDeposit === null || !parsedPrizeWei || !validMaxEntrants)) ||
+              (tab !== "raffle" && (parsedSlotPriceWei === null || !validMaxSlots))
             }
           >
             {submitting
-              ? "Sending transaction…"
+              ? txStatus === "pending"
+                ? "Waiting for confirmation…"
+                : "Preparing transaction…"
               : tab === "raffle"
               ? "Create raffle"
               : tab === "free-slots"
@@ -577,9 +830,15 @@ export default function CreatePage() {
           </button>
 
           {txHash && (
-            <div className="notice" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div
+              className={txStatus === "reverted" ? "notice notice-error" : "notice"}
+              style={{ display: "flex", flexDirection: "column", gap: 10 }}
+            >
               <div>
-                Transaction submitted:{" "}
+                {txStatus === "pending" && "Transaction pending confirmation: "}
+                {txStatus === "confirmed" && "Transaction confirmed: "}
+                {txStatus === "reverted" && "Transaction reverted on-chain: "}
+                {txStatus === "timeout" && "Still pending (timed out waiting for receipt): "}
                 <a
                   href={explorerTxUrl(txHash)}
                   target="_blank"
@@ -589,9 +848,19 @@ export default function CreatePage() {
                   {shortAddress(txHash)}
                 </a>
               </div>
-              {createdTerms && (
+
+              {txStatus === "confirmed" && createdDropHref && (
+                <div>
+                  <Link href={createdDropHref} className="btn btn-sm">
+                    Open created drop
+                  </Link>
+                </div>
+              )}
+
+              {txStatus === "confirmed" && createdTerms && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                    Final committed expiry: <span className="mono">{formatUtcDate(createdTerms.endTime)}</span>.
                     Download the exact canonical terms file below and publish it (YellowSlot does
                     not host user uploads yet). Entrants verify this file against your on-chain{" "}
                     <code className="mono">termsHash</code>.
@@ -612,31 +881,23 @@ export default function CreatePage() {
         </form>
 
         {/* Right column: live canonical terms JSON + hash */}
-        <aside style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <aside style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
           <div className="panel" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <h2 className="display" style={{ fontSize: 28 }}>
-              Canonical terms commitment
+              Canonical terms preview
             </h2>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
               Schema <code className="mono">ys-terms/1</code>, RFC 8785-style sorted keys, decimal
-              strings for numbers, lowercase addresses. The contract stores its{" "}
-              <code className="mono">keccak256</code> hash permanently.
+              strings for numbers, lowercase addresses. At submission, the expiry is locked to the
+              latest chain block timestamp and its <code className="mono">keccak256</code> hash is
+              committed on-chain.
             </p>
-            <CopyBlock label="termsHash (bytes32)" content={previewTerms.hash} />
-            <CopyBlock label="Canonical terms JSON" content={previewTerms.canonical} />
-            <div>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => downloadTermsFile(previewTerms.canonical, previewTerms.hash)}
-              >
-                Download terms JSON
-              </button>
-            </div>
+            <CopyBlock label="Preview termsHash (bytes32)" content={previewTerms.hash} />
+            <CopyBlock label="Preview canonical terms JSON" content={previewTerms.canonical} />
             <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-              YellowSlot cannot host user uploads yet. Save the downloaded{" "}
-              <code className="mono">&lt;termsHash&gt;.json</code> file so agents can verify the
-              bytes match the on-chain hash.
+              After your transaction confirms, download the final committed{" "}
+              <code className="mono">&lt;termsHash&gt;.json</code> file from the confirmation box so
+              agents can verify the exact bytes match the on-chain hash.
             </p>
           </div>
         </aside>

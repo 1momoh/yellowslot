@@ -19,6 +19,8 @@ export interface ChainConfig {
   usdtDecimals: number;
   /** baw CLI only supports BSC mainnet (56) today */
   bawChainId: number;
+  /** True only when this deployment is a live mainnet deployment runnable via baw */
+  bawSupported: boolean;
 }
 
 export const CHAINS: Record<"testnet" | "mainnet", ChainConfig> = {
@@ -41,6 +43,7 @@ export const CHAINS: Record<"testnet" | "mainnet", ChainConfig> = {
     usdtAddress: null,
     usdtDecimals: 18,
     bawChainId: 56,
+    bawSupported: false,
   },
   mainnet: {
     enabled: false,
@@ -62,6 +65,7 @@ export const CHAINS: Record<"testnet" | "mainnet", ChainConfig> = {
     usdtAddress: "0x55d398326f99059fF775485246999027B3197955",
     usdtDecimals: 18,
     bawChainId: 56,
+    bawSupported: false,
   },
 };
 

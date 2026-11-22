@@ -66,13 +66,28 @@ export function discoverWallets(onUpdate: (wallets: DiscoveredWallet[]) => void)
   window.addEventListener("eip6963:announceProvider", handler);
   window.dispatchEvent(new Event("eip6963:requestProvider"));
 
-  // Emit fallback injected wallet if no EIP-6963 announcements arrive immediately
   const timer = window.setTimeout(emit, 120);
 
   return () => {
     window.clearTimeout(timer);
     window.removeEventListener("eip6963:announceProvider", handler);
   };
+}
+
+export async function readProviderState(provider: Eip1193Provider): Promise<{
+  account: Address | null;
+  chainId: number;
+}> {
+  const [accountsRaw, chainIdHex] = await Promise.all([
+    provider.request({ method: "eth_accounts" }) as Promise<string[]>,
+    provider.request({ method: "eth_chainId" }) as Promise<string>,
+  ]);
+  const account = accountsRaw && accountsRaw.length > 0 ? (accountsRaw[0] as Address) : null;
+  const chainId = parseInt(String(chainIdHex), 16);
+  if (Number.isNaN(chainId)) {
+    throw new Error("Wallet returned an invalid chain ID.");
+  }
+  return { account, chainId };
 }
 
 export async function connectProvider(provider: Eip1193Provider): Promise<{
@@ -84,13 +99,20 @@ export async function connectProvider(provider: Eip1193Provider): Promise<{
     throw new Error("No wallet account returned.");
   }
   const chainIdHex = (await provider.request({ method: "eth_chainId" })) as string;
+  const chainId = parseInt(String(chainIdHex), 16);
+  if (Number.isNaN(chainId)) {
+    throw new Error("Wallet returned an invalid chain ID.");
+  }
   return {
     account: accounts[0] as Address,
-    chainId: parseInt(chainIdHex, 16),
+    chainId,
   };
 }
 
-export async function switchToActiveChain(provider: Eip1193Provider): Promise<void> {
+export async function switchToActiveChain(provider: Eip1193Provider): Promise<{
+  account: Address | null;
+  chainId: number;
+}> {
   try {
     await provider.request({
       method: "wallet_switchEthereumChain",
@@ -115,10 +137,27 @@ export async function switchToActiveChain(provider: Eip1193Provider): Promise<vo
           },
         ],
       });
+      // Adding the chain does not guarantee the provider switched to it
+      const afterAdd = await readProviderState(provider);
+      if (afterAdd.chainId !== ACTIVE_CHAIN.chainId) {
+        await provider.request({
+          method: "wallet_switchEthereumChain",
+          params: [{ chainId: ACTIVE_CHAIN.chainIdHex }],
+        });
+      }
     } else {
       throw err;
     }
   }
+
+  // Always verify actual chain and account after switch
+  const verified = await readProviderState(provider);
+  if (verified.chainId !== ACTIVE_CHAIN.chainId) {
+    throw new Error(
+      `Wallet remained on chain ${verified.chainId}. Switch to ${ACTIVE_CHAIN.name} (chain ${ACTIVE_CHAIN.chainId}) in your wallet.`
+    );
+  }
+  return verified;
 }
 
 export function makeWalletClient(provider: Eip1193Provider, account: Address): WalletClient {

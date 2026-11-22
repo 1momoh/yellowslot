@@ -23,6 +23,24 @@ export interface SlotTermsDoc {
 
 export type TermsDoc = RaffleTermsDoc | SlotTermsDoc;
 
+export type ExpectedTermsFields =
+  | {
+      kind: "raffle";
+      chainId: number;
+      endTime: number;
+      maxEntrants: number;
+      prizeAmount: bigint;
+      prizeToken: string;
+    }
+  | {
+      kind: "slot";
+      chainId: number;
+      endTime: number;
+      maxSlots: number;
+      payToken: string;
+      price: bigint;
+    };
+
 /**
  * RFC 8785-style canonical JSON serialization:
  * keys sorted lexicographically by UTF-16 code units, no extra whitespace,
@@ -96,36 +114,217 @@ export function hashTermsString(canonical: string): Hex {
 }
 
 export interface TermsVerificationResult {
-  status: "verified" | "mismatch" | "missing";
+  status: "verified" | "fields-differ" | "mismatch" | "missing" | "error";
   doc?: TermsDoc;
   raw?: string;
   computedHash?: Hex;
   url: string;
+  diffFields?: string[];
+  errorDetail?: string;
 }
 
-export async function fetchAndVerifyTerms(termsHash: Hex): Promise<TermsVerificationResult> {
+interface CachedTermsPayload {
+  raw: string;
+  computedHash: Hex;
+  parsed: Record<string, unknown> | null;
+  utf8Valid: boolean;
+}
+
+const rawTermsCache = new Map<string, CachedTermsPayload>();
+const inflightTermsFetches = new Map<string, Promise<CachedTermsPayload | { status: "missing" | "error"; errorDetail?: string }>>();
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function validateTermsDocument(
+  parsed: Record<string, unknown> | null,
+  expected?: ExpectedTermsFields
+): { ok: boolean; doc?: TermsDoc; diffFields: string[] } {
+  const diffs: string[] = [];
+  if (!parsed) {
+    return { ok: false, diffFields: ["json"] };
+  }
+
+  if (parsed.schema !== "ys-terms/1") {
+    diffs.push("schema");
+  }
+  if (typeof parsed.description !== "string") {
+    diffs.push("description");
+  }
+  if (typeof parsed.chainId !== "string") {
+    diffs.push("chainId");
+  }
+  if (typeof parsed.endTime !== "string") {
+    diffs.push("endTime");
+  }
+
+  if (expected) {
+    if (parsed.chainId !== String(expected.chainId)) {
+      if (!diffs.includes("chainId")) diffs.push("chainId");
+    }
+    if (parsed.endTime !== String(expected.endTime)) {
+      if (!diffs.includes("endTime")) diffs.push("endTime");
+    }
+
+    if (expected.kind === "raffle") {
+      if (parsed.winnerMethod !== "chainlink-vrf-v2.5") diffs.push("winnerMethod");
+      if (parsed.maxEntrants !== String(expected.maxEntrants)) diffs.push("maxEntrants");
+      if (parsed.prizeAmount !== expected.prizeAmount.toString()) diffs.push("prizeAmount");
+      if (
+        typeof parsed.prizeToken !== "string" ||
+        parsed.prizeToken.toLowerCase() !== expected.prizeToken.toLowerCase()
+      ) {
+        diffs.push("prizeToken");
+      }
+    } else {
+      if (parsed.maxSlots !== String(expected.maxSlots)) diffs.push("maxSlots");
+      if (parsed.price !== expected.price.toString()) diffs.push("price");
+      if (
+        typeof parsed.payToken !== "string" ||
+        parsed.payToken.toLowerCase() !== expected.payToken.toLowerCase()
+      ) {
+        diffs.push("payToken");
+      }
+    }
+  } else {
+    // Generic schema scalar check when no expected drop fields are supplied
+    const isRaffleShape =
+      typeof parsed.maxEntrants === "string" &&
+      typeof parsed.prizeAmount === "string" &&
+      typeof parsed.prizeToken === "string" &&
+      parsed.winnerMethod === "chainlink-vrf-v2.5";
+    const isSlotShape =
+      typeof parsed.maxSlots === "string" &&
+      typeof parsed.price === "string" &&
+      typeof parsed.payToken === "string";
+    if (!isRaffleShape && !isSlotShape) {
+      diffs.push("fields");
+    }
+  }
+
+  if (diffs.length > 0) {
+    return { ok: false, diffFields: diffs };
+  }
+
+  return { ok: true, doc: parsed as unknown as TermsDoc, diffFields: [] };
+}
+
+function evaluatePayload(
+  normalizedHash: Hex,
+  url: string,
+  payload: CachedTermsPayload,
+  expected?: ExpectedTermsFields
+): TermsVerificationResult {
+  if (payload.computedHash.toLowerCase() !== normalizedHash) {
+    return {
+      status: "mismatch",
+      raw: payload.raw,
+      computedHash: payload.computedHash,
+      url,
+    };
+  }
+
+  if (!payload.utf8Valid || !payload.parsed) {
+    return {
+      status: "fields-differ",
+      raw: payload.raw,
+      computedHash: payload.computedHash,
+      url,
+      diffFields: ["invalid UTF-8 or JSON"],
+    };
+  }
+
+  const validated = validateTermsDocument(payload.parsed, expected);
+  if (!validated.ok) {
+    return {
+      status: "fields-differ",
+      raw: payload.raw,
+      computedHash: payload.computedHash,
+      url,
+      diffFields: validated.diffFields,
+    };
+  }
+
+  return {
+    status: "verified",
+    doc: validated.doc,
+    raw: payload.raw,
+    computedHash: payload.computedHash,
+    url,
+  };
+}
+
+export async function fetchAndVerifyTerms(
+  termsHash: Hex,
+  expected?: ExpectedTermsFields,
+  options?: { bypassCache?: boolean }
+): Promise<TermsVerificationResult> {
   const normalized = termsHash.toLowerCase() as Hex;
   const url = `/terms/${normalized}.json`;
-  try {
-    const res = await fetch(url, { cache: "no-store" });
-    if (!res.ok) {
-      return { status: "missing", url };
+
+  if (!options?.bypassCache) {
+    const cached = rawTermsCache.get(normalized);
+    if (cached) {
+      return evaluatePayload(normalized, url, cached, expected);
     }
-    const buf = await res.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    const computedHash = hashTermsBytes(bytes);
-    const raw = new TextDecoder().decode(bytes);
-    let doc: TermsDoc | undefined;
-    try {
-      doc = JSON.parse(raw) as TermsDoc;
-    } catch {
-      return { status: "mismatch", raw, computedHash, url };
-    }
-    if (computedHash.toLowerCase() !== normalized) {
-      return { status: "mismatch", doc, raw, computedHash, url };
-    }
-    return { status: "verified", doc, raw, computedHash, url };
-  } catch {
-    return { status: "missing", url };
   }
+
+  let promise = !options?.bypassCache ? inflightTermsFetches.get(normalized) : undefined;
+  if (!promise) {
+    promise = (async () => {
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (res.status === 404) {
+          return { status: "missing" as const };
+        }
+        if (!res.ok) {
+          return { status: "error" as const, errorDetail: `HTTP ${res.status}` };
+        }
+        const buf = await res.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const computedHash = hashTermsBytes(bytes);
+        let raw = "";
+        let utf8Valid = true;
+        try {
+          raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          utf8Valid = false;
+          raw = new TextDecoder("utf-8").decode(bytes);
+        }
+        let parsed: Record<string, unknown> | null = null;
+        if (utf8Valid) {
+          try {
+            const p = JSON.parse(raw);
+            if (isPlainObject(p)) {
+              parsed = p;
+            }
+          } catch {
+            parsed = null;
+          }
+        }
+        const payload: CachedTermsPayload = { raw, computedHash, parsed, utf8Valid };
+        if (computedHash.toLowerCase() === normalized) {
+          rawTermsCache.set(normalized, payload);
+        }
+        return payload;
+      } catch (err) {
+        return {
+          status: "error" as const,
+          errorDetail: err instanceof Error ? err.message : "Network error",
+        };
+      } finally {
+        inflightTermsFetches.delete(normalized);
+      }
+    })();
+    if (!options?.bypassCache) {
+      inflightTermsFetches.set(normalized, promise);
+    }
+  }
+
+  const fetched = await promise;
+  if ("status" in fetched) {
+    return { status: fetched.status, url, errorDetail: fetched.errorDetail };
+  }
+  return evaluatePayload(normalized, url, fetched, expected);
 }
