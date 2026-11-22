@@ -66,25 +66,25 @@ export function TermsBadge({
         }}
       >
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontWeight: 600, fontSize: 15 }}>On-chain terms commitment</div>
-          <div className="mono muted wrap-anywhere" style={{ fontSize: 12, marginTop: 2 }}>
-            {shortHash(termsHash, 14, 10)}
+          <div style={{ fontWeight: 600, fontSize: 15 }}>Locked rules</div>
+          <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
+            The creator sets these rules when creating the drop. A spot drop can still close early.
           </div>
         </div>
 
         {!result && <span className="stamp stamp-muted">Checking</span>}
-        {result?.status === "verified" && <span className="stamp">Terms match</span>}
+        {result?.status === "verified" && <span className="stamp">Rules verified</span>}
         {result?.status === "fields-differ" && (
-          <span className="stamp stamp-error">Hash matches but fields differ</span>
+          <span className="stamp stamp-error">Rules don’t match</span>
         )}
         {result?.status === "missing" && (
-          <span className="stamp stamp-muted">Terms not published</span>
+          <span className="stamp stamp-muted">Rules file unavailable</span>
         )}
         {result?.status === "error" && (
-          <span className="stamp stamp-error">Fetch error</span>
+          <span className="stamp stamp-error">Could not check</span>
         )}
         {result?.status === "mismatch" && (
-          <span className="stamp stamp-error">Terms mismatch</span>
+          <span className="stamp stamp-error">Rules don’t match</span>
         )}
       </div>
 
@@ -94,69 +94,91 @@ export function TermsBadge({
             {result.doc.description}
           </p>
           <p className="muted wrap-anywhere" style={{ margin: 0, fontSize: 13 }}>
-            Verified in your browser: <code className="mono">keccak256</code> and schema fields of{" "}
-            <a href={result.url} target="_blank" rel="noreferrer" className="inline-link mono">
-              {result.url}
-            </a>{" "}
-            match the on-chain drop state.
+            The rules file matches the information saved when this drop was created.
           </p>
-          {result.raw && (
-            <details>
-              <summary style={{ fontSize: 13, color: "var(--fade)" }}>
-                View canonical terms JSON
-              </summary>
-              <pre
-                className="code-block-pre panel-inset"
-                style={{ marginTop: 8 }}
-                tabIndex={0}
-                role="region"
-                aria-label="Canonical terms JSON"
-              >
-                <code>{result.raw}</code>
-              </pre>
-            </details>
-          )}
+          <details>
+            <summary style={{ fontSize: 13, color: "var(--fade)" }}>
+              Technical details
+            </summary>
+            <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
+              <div className="mono muted wrap-anywhere" style={{ fontSize: 12 }}>
+                Terms hash: <span title={termsHash}>{shortHash(termsHash, 14, 10)}</span>
+              </div>
+              <p className="muted wrap-anywhere" style={{ margin: 0, fontSize: 12 }}>
+                Verified <code className="mono">keccak256</code> and schema fields of{" "}
+                <a href={result.url} target="_blank" rel="noreferrer" className="inline-link mono">
+                  {result.url}
+                </a>{" "}
+                against the on-chain drop state.
+              </p>
+              {result.raw && (
+                <pre
+                  className="code-block-pre panel-inset"
+                  style={{ marginTop: 4 }}
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Canonical terms JSON"
+                >
+                  <code>{result.raw}</code>
+                </pre>
+              )}
+            </div>
+          </details>
         </>
       )}
 
       {result?.status === "fields-differ" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <p className="text-error wrap-anywhere" style={{ margin: 0, fontSize: 13 }}>
-            The file at <code className="mono">{result.url}</code> hashes to the on-chain{" "}
-            <code className="mono">termsHash</code>, but its schema or fields do not match this
-            drop ({result.diffFields?.join(", ") || "invalid document"}).
+            The published rules file does not match this drop&apos;s locked settings.
           </p>
-          {result.raw && (
-            <details>
-              <summary style={{ fontSize: 13, color: "var(--fade)" }}>
-                Inspect raw JSON
-              </summary>
-              <pre
-                className="code-block-pre panel-inset"
-                style={{ marginTop: 8 }}
-                tabIndex={0}
-                role="region"
-                aria-label="Raw terms JSON"
-              >
-                <code>{result.raw}</code>
-              </pre>
-            </details>
-          )}
+          <details>
+            <summary style={{ fontSize: 13, color: "var(--fade)" }}>
+              Technical details
+            </summary>
+            <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
+              <p className="muted wrap-anywhere" style={{ margin: 0, fontSize: 12 }}>
+                File <code className="mono">{result.url}</code> hashes to{" "}
+                <code className="mono">{shortHash(termsHash, 14, 10)}</code>, but fields differ (
+                {result.diffFields?.join(", ") || "invalid document"}).
+              </p>
+              {result.raw && (
+                <pre
+                  className="code-block-pre panel-inset"
+                  style={{ marginTop: 4 }}
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Raw terms JSON"
+                >
+                  <code>{result.raw}</code>
+                </pre>
+              )}
+            </div>
+          </details>
         </div>
       )}
 
       {result?.status === "missing" && (
-        <p className="muted wrap-anywhere" style={{ margin: 0, fontSize: 13 }}>
-          No file found at <code className="mono">{result.url}</code>. The creator committed this
-          hash on-chain, but the matching JSON file has not been published here yet.
-        </p>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <p className="muted wrap-anywhere" style={{ margin: 0, fontSize: 13 }}>
+            YellowSlot could not find a rules file for this drop.
+          </p>
+          <details>
+            <summary style={{ fontSize: 13, color: "var(--fade)" }}>
+              Technical details
+            </summary>
+            <p className="muted wrap-anywhere" style={{ margin: "8px 0 0", fontSize: 12 }}>
+              Expected file at <code className="mono">{result.url}</code> matching{" "}
+              <code className="mono">{shortHash(termsHash, 14, 10)}</code>.
+            </p>
+          </details>
+        </div>
       )}
 
       {result?.status === "error" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <p className="text-error wrap-anywhere" style={{ margin: 0, fontSize: 13 }}>
-            Could not fetch <code className="mono">{result.url}</code>
-            {result.errorDetail ? ` (${result.errorDetail})` : ""}.
+            Could not load the rules file right now.
           </p>
           <div>
             <button
@@ -164,18 +186,33 @@ export function TermsBadge({
               className="btn btn-sm"
               onClick={() => setRetryCount((c) => c + 1)}
             >
-              Retry terms check
+              Try again
             </button>
           </div>
+          {result.errorDetail && (
+            <div className="mono muted wrap-anywhere" style={{ fontSize: 12 }}>
+              Details: {result.errorDetail}
+            </div>
+          )}
         </div>
       )}
 
       {result?.status === "mismatch" && (
-        <p className="text-error wrap-anywhere" style={{ margin: 0, fontSize: 13 }}>
-          The bytes at <code className="mono">{result.url}</code> hashed to{" "}
-          <code className="mono">{result.computedHash}</code>, which does not match the on-chain{" "}
-          <code className="mono">termsHash</code>.
-        </p>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <p className="text-error wrap-anywhere" style={{ margin: 0, fontSize: 13 }}>
+            The published rules file does not match what was locked when this drop was created.
+          </p>
+          <details>
+            <summary style={{ fontSize: 13, color: "var(--fade)" }}>
+              Technical details
+            </summary>
+            <p className="muted wrap-anywhere" style={{ margin: "8px 0 0", fontSize: 12 }}>
+              <code className="mono">{result.url}</code> hashed to{" "}
+              <code className="mono">{result.computedHash}</code>, expected{" "}
+              <code className="mono">{termsHash}</code>.
+            </p>
+          </details>
+        </div>
       )}
     </div>
   );

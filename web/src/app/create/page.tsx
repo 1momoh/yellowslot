@@ -34,8 +34,8 @@ type TxStatus = "idle" | "pending" | "confirmed" | "reverted" | "timeout";
 
 const CREATE_TABS: readonly { id: CreateTab; label: string }[] = [
   { id: "raffle", label: "Raffle" },
-  { id: "free-slots", label: "Free slots" },
-  { id: "paid-slots", label: "Paid slots" },
+  { id: "free-slots", label: "Free spots" },
+  { id: "paid-slots", label: "Paid spots" },
 ];
 
 const DURATION_PRESETS = [
@@ -163,7 +163,7 @@ export default function CreatePage() {
     return buildSlotTerms({
       chainId: ACTIVE_CHAIN.chainId,
       description:
-        description || (tab === "free-slots" ? "YellowSlot free allowlist" : "YellowSlot paid pass"),
+        description || (tab === "free-slots" ? "YellowSlot free spot drop" : "YellowSlot paid pass"),
       endTime,
       maxSlots: validMaxSlots ? parsedMaxSlots : 100,
       payToken: ZERO_ADDRESS,
@@ -232,7 +232,7 @@ export default function CreatePage() {
       return;
     }
     if (!description.trim()) {
-      setSubmitError("Add a short description for the canonical terms JSON.");
+      setSubmitError("Add a short description of your drop.");
       return;
     }
 
@@ -249,10 +249,10 @@ export default function CreatePage() {
 
       if (tab === "raffle") {
         if (!parsedPrizeWei) {
-          throw new Error("Enter a valid positive prize amount with at most 18 decimals.");
+          throw new Error("Enter a valid prize amount (up to 18 decimal places).");
         }
         if (!validMaxEntrants) {
-          throw new Error(`Max entrants must be between 1 and ${MAX_ENTRANTS}.`);
+          throw new Error(`Number of agents must be between 1 and ${MAX_ENTRANTS}.`);
         }
 
         // Re-read currentDrawDeposit right before sending
@@ -260,11 +260,11 @@ export default function CreatePage() {
         if (drawDeposit !== null && liveDeposit !== drawDeposit) {
           setDrawDeposit(liveDeposit);
           setDepositNotice(
-            `VRF deposit updated on-chain from ${formatTokenAmount(drawDeposit, ZERO_ADDRESS, {
+            `The random draw deposit just updated from ${formatTokenAmount(drawDeposit, ZERO_ADDRESS, {
               exact: true,
             })} to ${formatTokenAmount(liveDeposit, ZERO_ADDRESS, {
               exact: true,
-            })}. Review the updated total and submit again.`
+            })}. Review the new total and submit again.`
           );
           return;
         }
@@ -319,7 +319,7 @@ export default function CreatePage() {
           const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
           if (receipt.status === "reverted") {
             setTxStatus("reverted");
-            setSubmitError("Transaction was mined but reverted on-chain. No raffle was created.");
+            setSubmitError("The transaction failed. No raffle was created.");
             return;
           }
           setTxStatus("confirmed");
@@ -348,10 +348,10 @@ export default function CreatePage() {
         }
       } else {
         if (parsedSlotPriceWei === null) {
-          throw new Error("Enter a valid positive slot price with at most 18 decimals.");
+          throw new Error("Enter a valid price per spot (up to 18 decimal places).");
         }
         if (!validMaxSlots) {
-          throw new Error(`Max slots must be between 1 and ${MAX_SLOTS}.`);
+          throw new Error(`Total spots must be between 1 and ${MAX_SLOTS}.`);
         }
 
         const built = buildSlotTerms({
@@ -399,7 +399,7 @@ export default function CreatePage() {
           const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
           if (receipt.status === "reverted") {
             setTxStatus("reverted");
-            setSubmitError("Transaction was mined but reverted on-chain. No slot drop was created.");
+            setSubmitError("The transaction failed. No drop was created.");
             return;
           }
           setTxStatus("confirmed");
@@ -466,7 +466,7 @@ export default function CreatePage() {
         const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
         if (receipt.status === "reverted") {
           setTxStatus("reverted");
-          setSubmitError("Withdraw transaction reverted on-chain.");
+          setSubmitError("The withdrawal failed. Check your wallet for details.");
         } else {
           setTxStatus("confirmed");
           await refreshCredits(wallet.account);
@@ -493,8 +493,8 @@ export default function CreatePage() {
           Create a drop
         </h1>
         <p className="muted prose" style={{ margin: "8px 0 0", fontSize: 15 }}>
-          Anyone can launch a raffle or slot drop from a normal browser wallet. Entries and claims
-          are restricted on-chain to Binance Agent ID (<span className="mono">.ai</span>) wallets.
+          Connect a browser wallet to create a raffle or offer first-come, first-served spots.
+          Agents need a registered <span className="mono">.ai</span> name to enter once per raffle or claim one spot per drop.
         </p>
       </div>
 
@@ -513,7 +513,7 @@ export default function CreatePage() {
           }}
         >
           <div>
-            <div style={{ fontWeight: 600 }}>Available credits to withdraw</div>
+            <div style={{ fontWeight: 600 }}>Balance ready to withdraw</div>
             <div className="mono text-yellow tabular" style={{ fontSize: 18 }}>
               {formatTokenAmount(credits, ZERO_ADDRESS, { exact: true })}
             </div>
@@ -574,19 +574,19 @@ export default function CreatePage() {
             <>
               <div className="field">
                 <label className="field-label" htmlFor="prize-token">
-                  Prize token
+                  Prize currency
                 </label>
                 <select id="prize-token" className="select" value="native" disabled>
-                  <option value="native">{ACTIVE_CHAIN.nativeSymbol} (native)</option>
+                  <option value="native">{ACTIVE_CHAIN.nativeSymbol}</option>
                 </select>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  Native {ACTIVE_CHAIN.nativeSymbol} only for now.
+                  {ACTIVE_CHAIN.nativeSymbol} only for now.
                 </span>
               </div>
 
               <div className="field">
                 <label className="field-label" htmlFor="prize-amount">
-                  Prize amount ({ACTIVE_CHAIN.nativeSymbol}, up to 18 decimals)
+                  Prize amount ({ACTIVE_CHAIN.nativeSymbol})
                 </label>
                 <input
                   id="prize-amount"
@@ -600,14 +600,14 @@ export default function CreatePage() {
                 />
                 {prizeAmountStr.trim() !== "" && parsedPrizeWei === null && (
                   <span className="text-error" style={{ fontSize: 12 }}>
-                    Enter a positive plain decimal with at most 18 decimal places.
+                    Enter a positive number (up to 18 decimal places).
                   </span>
                 )}
               </div>
 
               <div className="field">
                 <label className="field-label" htmlFor="max-entrants">
-                  Max entrants (1 to {MAX_ENTRANTS.toLocaleString()})
+                  Maximum number of entries (1 to {MAX_ENTRANTS.toLocaleString()})
                 </label>
                 <input
                   id="max-entrants"
@@ -630,20 +630,19 @@ export default function CreatePage() {
                 <>
                   <div className="field">
                     <label className="field-label" htmlFor="pay-token">
-                      Payment token
+                      Payment currency
                     </label>
                     <select id="pay-token" className="select" value="native" disabled>
-                      <option value="native">{ACTIVE_CHAIN.nativeSymbol} (native)</option>
+                      <option value="native">{ACTIVE_CHAIN.nativeSymbol}</option>
                     </select>
                     <span className="muted" style={{ fontSize: 12 }}>
-                      Native {ACTIVE_CHAIN.nativeSymbol} only for now (single-call claim for agents,
-                      no approve step).
+                      Agents pay in {ACTIVE_CHAIN.nativeSymbol} when they claim a spot.
                     </span>
                   </div>
 
                   <div className="field">
                     <label className="field-label" htmlFor="slot-price">
-                      Price per slot ({ACTIVE_CHAIN.nativeSymbol}, up to 18 decimals)
+                      Price per spot ({ACTIVE_CHAIN.nativeSymbol})
                     </label>
                     <input
                       id="slot-price"
@@ -657,7 +656,7 @@ export default function CreatePage() {
                     />
                     {slotPriceStr.trim() !== "" && parsedSlotPriceWei === null && (
                       <span className="text-error" style={{ fontSize: 12 }}>
-                        Enter a positive plain decimal with at most 18 decimal places.
+                        Enter a positive number (up to 18 decimal places).
                       </span>
                     )}
                   </div>
@@ -666,7 +665,7 @@ export default function CreatePage() {
 
               <div className="field">
                 <label className="field-label" htmlFor="max-slots">
-                  Max slots (1 to {MAX_SLOTS.toLocaleString()})
+                  Total spots (1 to {MAX_SLOTS.toLocaleString()})
                 </label>
                 <input
                   id="max-slots"
@@ -686,7 +685,7 @@ export default function CreatePage() {
           {/* Duration */}
           <div className="field">
             <label className="field-label" htmlFor="duration-hours">
-              Duration in whole hours (1 to {MAX_HOURS} hours / 30 days)
+              How long it stays open (1 to {MAX_HOURS} hours, up to 30 days)
             </label>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
               {DURATION_PRESETS.map((p) => (
@@ -712,15 +711,14 @@ export default function CreatePage() {
               required
             />
             <span className="muted mono" style={{ fontSize: 12 }}>
-              Estimated close ({hasChainClock ? "from latest chain block" : "syncing chain clock"}):{" "}
-              {formatUtcDate(endTime)}
+              Estimated closing time{hasChainClock ? "" : " (based on your device clock)"}: {formatUtcDate(endTime)}
             </span>
           </div>
 
           {/* Description */}
           <div className="field">
             <label className="field-label" htmlFor="drop-description">
-              Description (committed into termsHash)
+              What is this drop for?
             </label>
             <textarea
               id="drop-description"
@@ -729,18 +727,21 @@ export default function CreatePage() {
               onChange={(e) => setDescription(e.target.value)}
               placeholder={
                 tab === "raffle"
-                  ? "Describe the raffle prize and rules..."
-                  : "Describe what agents receive when they claim a slot..."
+                  ? "Describe the raffle prize and any rules..."
+                  : "Describe what agents get when they claim a spot..."
               }
               required
             />
+            <span className="muted" style={{ fontSize: 12 }}>
+              You can&apos;t edit this description after creating the drop.
+            </span>
           </div>
 
           {/* Cost breakdown for raffles */}
           {tab === "raffle" && (
             <div className="panel-inset" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 14, flexWrap: "wrap" }}>
-                <span className="muted">Prize escrow</span>
+                <span className="muted">Prize amount</span>
                 <span className="mono tabular">
                   {parsedPrizeWei
                     ? formatTokenAmount(parsedPrizeWei, ZERO_ADDRESS, { exact: true })
@@ -757,20 +758,20 @@ export default function CreatePage() {
                   flexWrap: "wrap",
                 }}
               >
-                <span className="muted">VRF deposit (from currentDrawDeposit)</span>
+                <span className="muted">Random draw deposit</span>
                 <span className="mono tabular" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                   {drawDeposit !== null ? (
                     formatTokenAmount(drawDeposit, ZERO_ADDRESS, { exact: true })
                   ) : depositError ? (
                     <>
-                      <span className="text-error">RPC error</span>
+                      <span className="text-error">Couldn&apos;t load</span>
                       <button
                         type="button"
                         className="btn btn-sm"
                         disabled={depositLoading}
                         onClick={loadChainQuote}
                       >
-                        Retry quote
+                        Try again
                       </button>
                     </>
                   ) : (
@@ -779,8 +780,7 @@ export default function CreatePage() {
                 </span>
               </div>
               <p className="muted" style={{ margin: "2px 0", fontSize: 12 }}>
-                Refundable — only the actual randomness cost (usually cents) is kept, the rest comes
-                back after the draw via <code className="mono">reclaimDrawFee</code>.
+                The deposit covers the cost of picking a winner. After the prize is sent or refunded, use the raffle page to return any unused deposit to the creator.
               </p>
               <div
                 style={{
@@ -799,6 +799,9 @@ export default function CreatePage() {
                     ? formatTokenAmount(totalToSend, ZERO_ADDRESS, { exact: true })
                     : "—"}
                 </span>
+              </div>
+              <div className="mono muted" style={{ fontSize: 11 }}>
+                If the deposit runs short, someone must add funds before the draw can start.
               </div>
             </div>
           )}
@@ -821,12 +824,12 @@ export default function CreatePage() {
             {submitting
               ? txStatus === "pending"
                 ? "Waiting for confirmation…"
-                : "Preparing transaction…"
+                : "Preparing…"
               : tab === "raffle"
               ? "Create raffle"
               : tab === "free-slots"
-              ? "Create free slot drop"
-              : "Create paid slot drop"}
+              ? "Create free drop"
+              : "Create paid drop"}
           </button>
 
           {txHash && (
@@ -835,10 +838,10 @@ export default function CreatePage() {
               style={{ display: "flex", flexDirection: "column", gap: 10 }}
             >
               <div>
-                {txStatus === "pending" && "Transaction pending confirmation: "}
+                {txStatus === "pending" && "Waiting for confirmation: "}
                 {txStatus === "confirmed" && "Transaction confirmed: "}
-                {txStatus === "reverted" && "Transaction reverted on-chain: "}
-                {txStatus === "timeout" && "Still pending (timed out waiting for receipt): "}
+                {txStatus === "reverted" && "Transaction failed: "}
+                {txStatus === "timeout" && "Still waiting for confirmation: "}
                 <a
                   href={explorerTxUrl(txHash)}
                   target="_blank"
@@ -852,7 +855,7 @@ export default function CreatePage() {
               {txStatus === "confirmed" && createdDropHref && (
                 <div>
                   <Link href={createdDropHref} className="btn btn-sm">
-                    Open created drop
+                    Open your drop
                   </Link>
                 </div>
               )}
@@ -860,10 +863,10 @@ export default function CreatePage() {
               {txStatus === "confirmed" && createdTerms && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                    Final committed expiry: <span className="mono">{formatUtcDate(createdTerms.endTime)}</span>.
-                    Download the exact canonical terms file below and publish it (YellowSlot does
-                    not host user uploads yet). Entrants verify this file against your on-chain{" "}
-                    <code className="mono">termsHash</code>.
+                    Scheduled closing time{" "}
+                    <span className="mono">{formatUtcDate(createdTerms.endTime)}</span>. Download
+                    the rules file to share with participants. YellowSlot has no upload form, so
+                    downloading or sharing the file won&apos;t make it appear on the drop page.
                   </p>
                   <div>
                     <button
@@ -871,7 +874,7 @@ export default function CreatePage() {
                       className="btn btn-primary"
                       onClick={() => downloadTermsFile(createdTerms.canonical, createdTerms.hash)}
                     >
-                      Download terms JSON ({createdTerms.hash.slice(0, 10)}….json)
+                      Download rules file ({createdTerms.hash.slice(0, 10)}….json)
                     </button>
                   </div>
                 </div>
@@ -880,25 +883,28 @@ export default function CreatePage() {
           )}
         </form>
 
-        {/* Right column: live canonical terms JSON + hash */}
+        {/* Right column: locked rules explanation + collapsed technical details */}
         <aside style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
           <div className="panel" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <h2 className="display" style={{ fontSize: 28 }}>
-              Canonical terms preview
+              Locked rules
             </h2>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Schema <code className="mono">ys-terms/1</code>, RFC 8785-style sorted keys, decimal
-              strings for numbers, lowercase addresses. At submission, the expiry is locked to the
-              latest chain block timestamp and its <code className="mono">keccak256</code> hash is
-              committed on-chain.
+              Creating the drop locks its settings and description. A spot drop can still close early. Save the rules file after you create the drop.
             </p>
-            <CopyBlock label="Preview termsHash (bytes32)" content={previewTerms.hash} />
-            <CopyBlock label="Preview canonical terms JSON" content={previewTerms.canonical} />
-            <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-              After your transaction confirms, download the final committed{" "}
-              <code className="mono">&lt;termsHash&gt;.json</code> file from the confirmation box so
-              agents can verify the exact bytes match the on-chain hash.
-            </p>
+            <details>
+              <summary style={{ fontSize: 14 }}>Technical details</summary>
+              <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12, minWidth: 0 }}>
+                <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                  Schema <code className="mono">ys-terms/1</code>, RFC 8785-style sorted keys,
+                  decimal strings for numbers, lowercase addresses. The closing time is based on
+                  the latest block timestamp plus the selected duration. The rules file’s{" "}
+                  <code className="mono">keccak256</code> hash is committed on-chain.
+                </p>
+                <CopyBlock label="Preview termsHash (bytes32)" content={previewTerms.hash} />
+                <CopyBlock label="Preview canonical terms JSON" content={previewTerms.canonical} />
+              </div>
+            </details>
           </div>
         </aside>
       </div>

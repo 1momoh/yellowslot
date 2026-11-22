@@ -70,7 +70,7 @@ function ProfileInner() {
       >
         <div className="field" style={{ flex: "1 1 240px", maxWidth: 420 }}>
           <label htmlFor="handle-lookup" className="field-label">
-            Look up an Agent ID handle
+            Look up an AI agent (.ai name)
           </label>
           <input
             id="handle-lookup"
@@ -88,7 +88,7 @@ function ProfileInner() {
 
       {!handle ? (
         <EmptyState
-          message="Enter a .ai handle above to view its on-chain raffle entries, wins, and slot receipts."
+          message="Enter a .ai name above to see its raffle entries, wins, and claimed spots."
           showCreateLink={false}
         />
       ) : loading ? (
@@ -126,8 +126,8 @@ function ProfileInner() {
                 {profile.ownerError
                   ? "Lookup unavailable"
                   : profile.owner
-                  ? "Registered"
-                  : "Not minted"}
+                  ? "Registered .ai name"
+                  : "Not registered"}
               </span>
             </div>
 
@@ -136,14 +136,14 @@ function ProfileInner() {
                 <span className="muted">Wallet </span>
                 {profile.ownerError ? (
                   <span className="text-error">
-                    RPC error{" "}
+                    Couldn&apos;t load{" "}
                     <button
                       type="button"
                       className="inline-link"
                       style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
                       onClick={load}
                     >
-                      Retry
+                      Try again
                     </button>
                   </span>
                 ) : profile.owner ? (
@@ -156,46 +156,56 @@ function ProfileInner() {
                     {profile.owner}
                   </a>
                 ) : (
-                  <span className="muted">Unregistered on this chain</span>
+                  <span className="muted">Not registered on this network</span>
                 )}
               </div>
-              <div className="wrap-anywhere">
-                <span className="muted">Labelhash </span>
-                <span title={profile.labelhash}>{shortHash(profile.labelhash, 12, 8)}</span>
-              </div>
               {profile.creditsError ? (
-                <div className="text-error">Credits unavailable</div>
+                <div className="text-error">Balance unavailable</div>
               ) : (
                 profile.nativeCredits > 0n && (
                   <div>
-                    <span className="muted">Unclaimed credits </span>
+                    <span className="muted">Balance available to withdraw </span>
                     <span className="text-yellow">{formatTokenAmount(profile.nativeCredits)}</span>
                   </div>
                 )
               )}
             </div>
 
-            <div className="mono muted wrap-anywhere" style={{ fontSize: 12 }}>
-              JSON endpoint:{" "}
-              <a
-                href={`/api/id/${encodeURIComponent(profile.handle)}`}
-                className="inline-link wrap-anywhere"
+            <details>
+              <summary style={{ fontSize: 13, color: "var(--fade)" }}>
+                Technical details
+              </summary>
+              <div
+                className="mono muted wrap-anywhere"
+                style={{ fontSize: 12, marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}
               >
-                /api/id/{profile.handle}
-              </a>
-            </div>
+                <div>
+                  Labelhash:{" "}
+                  <span title={profile.labelhash}>{shortHash(profile.labelhash, 12, 8)}</span>
+                </div>
+                <div>
+                  JSON endpoint:{" "}
+                  <a
+                    href={`/api/id/${encodeURIComponent(profile.handle)}`}
+                    className="inline-link wrap-anywhere"
+                  >
+                    /api/id/{profile.handle}
+                  </a>
+                </div>
+              </div>
+            </details>
           </section>
 
           {profile.historyError && (
             <div className="notice notice-error">
-              Some on-chain history logs could not be loaded from RPC.{" "}
+              Some history couldn&apos;t be loaded right now.{" "}
               <button
                 type="button"
                 className="inline-link"
                 style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
                 onClick={load}
               >
-                Retry
+                Try again
               </button>
             </div>
           )}
@@ -208,8 +218,8 @@ function ProfileInner() {
             {profile.wins.length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: 14 }}>
                 {profile.historyError
-                  ? "Win history unavailable due to RPC error."
-                  : "No raffle wins recorded yet."}
+                  ? "Win history couldn't be loaded right now."
+                  : "No raffle wins found."}
               </p>
             ) : (
               <ul className="data-list">
@@ -254,8 +264,8 @@ function ProfileInner() {
             {profile.entries.length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: 14 }}>
                 {profile.historyError
-                  ? "Entry history unavailable due to RPC error."
-                  : "No raffle entries recorded yet."}
+                  ? "Entry history couldn't be loaded right now."
+                  : "No raffle entries found."}
               </p>
             ) : (
               <ul className="data-list">
@@ -279,7 +289,7 @@ function ProfileInner() {
                       className="mono muted inline-link"
                       style={{ fontSize: 12 }}
                     >
-                      Block {e.blockNumber.toString()} (Tx)
+                      View transaction
                     </a>
                   </li>
                 ))}
@@ -290,13 +300,13 @@ function ProfileInner() {
           {/* Slot claims */}
           <section className="panel">
             <h2 className="display" style={{ fontSize: 30, marginBottom: 10 }}>
-              Slot claims ({profile.claims.length})
+              Claimed spots ({profile.claims.length})
             </h2>
             {profile.claims.length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: 14 }}>
                 {profile.historyError
-                  ? "Slot claim history unavailable due to RPC error."
-                  : "No slot claims recorded yet."}
+                  ? "Claim history couldn't be loaded right now."
+                  : "No claimed spots found."}
               </p>
             ) : (
               <ul className="data-list">
@@ -310,7 +320,7 @@ function ProfileInner() {
                       >
                         {formatSerial("slot", c.slotId)}
                       </Link>
-                      <span className="mono muted">Slot #{c.slotNumber}</span>
+                      <span className="mono muted">Spot #{c.slotNumber}</span>
                       <span className="mono tabular">
                         {c.amount === 0n ? "Free" : formatTokenAmount(c.amount, c.payToken)}
                       </span>
@@ -326,7 +336,7 @@ function ProfileInner() {
                         className="mono muted inline-link"
                         style={{ fontSize: 12 }}
                       >
-                        Tx
+                        View transaction
                       </a>
                     </div>
                   </li>

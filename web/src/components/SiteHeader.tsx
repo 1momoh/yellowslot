@@ -21,7 +21,7 @@ export function SiteHeader() {
             <span className="brand-mark" aria-hidden="true" />
             <span className="brand-name">YellowSlot</span>
           </Link>
-          {ACTIVE_CHAIN.isTestnet && <span className="testnet-pill">Testnet preview</span>}
+          {ACTIVE_CHAIN.isTestnet && <span className="testnet-pill">Test network</span>}
         </div>
 
         <nav className="site-nav" aria-label="Primary navigation">
@@ -38,8 +38,8 @@ export function SiteHeader() {
               </Link>
             );
           })}
-          <a href="/api/drops" className="nav-link mono" style={{ fontSize: 13 }}>
-            /api/drops
+          <a href="/api/drops" className="nav-link" style={{ fontSize: 13 }}>
+            API
           </a>
         </nav>
       </div>

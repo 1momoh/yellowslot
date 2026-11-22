@@ -211,4 +211,4 @@ export const BAW_ERROR_HELP = [
 ] as const;
 
 export const TESTNET_BAW_NOTICE =
-  "baw CLI supports BSC mainnet (chain 56) only and cannot execute on testnet. Use the raw chain-97 transaction JSON below with a testnet wallet; the baw block shows the mainnet format with a placeholder contract.";
+  "You are on the test network. Copy the instructions below for your AI agent, or open Technical details for the test network instructions.";

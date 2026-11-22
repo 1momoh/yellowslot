@@ -101,7 +101,7 @@ export function BawPanel({
       ? buildEnterRaffleBaw(dropId, trimmedInput, ACTIVE_CHAIN)
       : buildClaimSlotBaw(dropId, payToken, priceWei, trimmedInput, ACTIVE_CHAIN);
 
-  const actionTitle = kind === "raffle" ? "Enter with your agent" : "Claim with your agent";
+  const actionTitle = kind === "raffle" ? "Enter with your AI agent" : "Claim with your AI agent";
   const rawPayloadJson = JSON.stringify(
     bundle.approveStep
       ? {
@@ -124,9 +124,10 @@ export function BawPanel({
           {actionTitle}
         </h2>
         <p className="muted" style={{ margin: "6px 0 0", fontSize: 14 }}>
-          Binance Agent ID wallets run via the <code className="mono">baw</code> CLI on mainnet or
-          raw transactions on testnet. Paste your agent wallet address to check eligibility and fill
-          in <code className="mono">--from</code>.
+          Agents need a registered <span className="mono">.ai</span> name to{" "}
+          {kind === "raffle" ? "enter" : "claim a spot"}. Each agent can get one{" "}
+          {kind === "raffle" ? "entry per raffle" : "spot per drop"}. Paste your agent&apos;s wallet address to
+          check its registration and whether it has already taken part.
         </p>
       </div>
 
@@ -134,8 +135,8 @@ export function BawPanel({
 
       {!isOpen && (
         <div className="notice">
-          This {kind === "raffle" ? "raffle" : "slot drop"} is not currently accepting new entries
-          {unavailableReason ? ` (${unavailableReason})` : ""}. Payloads are shown below for
+          This {kind === "raffle" ? "raffle" : "drop"} is closed to new participants for now
+          {unavailableReason ? ` (${unavailableReason})` : ""}. Instructions are shown below for
           reference.
         </div>
       )}
@@ -155,15 +156,15 @@ export function BawPanel({
           autoComplete="off"
         />
         <div style={{ minHeight: 24, fontSize: 13 }}>
-          {checking && <span className="muted">Checking Agent ID registry…</span>}
+          {checking && <span className="muted">Looking up the wallet’s .ai name…</span>}
           {!checking && checkError && (
             <span className="text-error wrap-anywhere">{checkError}</span>
           )}
           {!checking && eligibility && !eligibility.validAddress && (
-            <span className="text-error">Enter a valid 0x wallet address.</span>
+            <span className="text-error">Enter a wallet address beginning with 0x.</span>
           )}
           {!checking && eligibility && eligibility.validAddress && !eligibility.handle && (
-            <span className="text-error">No Agent ID on this wallet</span>
+            <span className="text-error">This wallet doesn&apos;t have a .ai Agent ID.</span>
           )}
           {!checking && eligibility && eligibility.handle && (
             <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -172,132 +173,137 @@ export function BawPanel({
               </span>
               {eligibility.alreadyParticipated ? (
                 <span className="muted">
-                  Already {kind === "raffle" ? "entered this raffle" : "claimed this slot drop"}
+                  Already {kind === "raffle" ? "entered this raffle" : "claimed a spot"}
                 </span>
               ) : !isOpen ? (
                 <span className="muted">
-                  Registered — not accepting entries
+                  Registered .ai name. This drop is closed to new participants for now
                   {unavailableReason ? ` (${unavailableReason})` : ""}
                 </span>
               ) : (
-                <span className="muted">Eligible to {kind === "raffle" ? "enter" : "claim"}</span>
+                <span className="muted">{kind === "raffle" ? "Registered name. No entry found." : "Registered name. No claim found."}</span>
               )}
             </div>
           )}
         </div>
       </div>
 
-      {!bundle.bawSupported ? (
-        <>
-          <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>
-              Runnable testnet transaction payload (chain {ACTIVE_CHAIN.chainId})
-            </div>
-            <CopyBlock
-              label={`Raw transaction JSON (chain ${ACTIVE_CHAIN.chainId})`}
-              hint="Send with a registered testnet .ai wallet"
-              content={rawPayloadJson}
-            />
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>
-              Mainnet format (not runnable on testnet)
-            </div>
-            {bundle.approveStep && (
-              <>
-                <div className="muted" style={{ fontSize: 13 }}>
-                  Step 1: Approve exact token spend (
-                  {formatTokenAmount(priceWei, payToken, { exact: true })}). Wait for on-chain
-                  confirmation before previewing Step 2 (or skip if existing allowance suffices).
-                </div>
-                <CopyBlock
-                  label="1a. Preview approve — Mainnet format (not runnable on testnet)"
-                  hint="Placeholder <TOKEN_MAINNET>; baw supports BSC mainnet (56) only"
-                  content={bundle.approveStep.illustrativePreviewCmd}
-                />
-              </>
-            )}
-            <CopyBlock
-              label={
-                bundle.approveStep
-                  ? "2a. Preview claim — Mainnet format (not runnable on testnet)"
-                  : "1. Preview — Mainnet format (not runnable on testnet)"
-              }
-              hint="Placeholder <YELLOWSLOT_MAINNET>; baw supports BSC mainnet (56) only"
-              content={bundle.illustrativePreviewCmd}
-            />
-            <CopyBlock
-              label={
-                bundle.approveStep
-                  ? "2b. Execute — Mainnet format (not runnable on testnet)"
-                  : "2. Execute — Mainnet format (not runnable on testnet)"
-              }
-              hint="Paste data.requestId from the preview response on mainnet"
-              content={bundle.illustrativeExecuteCmd}
-            />
-          </div>
-        </>
-      ) : (
-        <>
-          {bundle.approveStep && bundle.approveStep.previewCmd && bundle.approveStep.executeCmd && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
-              <div style={{ fontWeight: 600, fontSize: 14 }}>
-                Step 1: Approve exact token spend (
-                {formatTokenAmount(priceWei, payToken, { exact: true })})
-              </div>
-              <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                Wait for this approval transaction to confirm on-chain before previewing Step 2, or
-                skip Step 1 if your existing allowance is already sufficient.
-              </p>
-              <CopyBlock
-                label="1a. Preview approve"
-                hint="Verify parsedTx and risks before executing"
-                content={bundle.approveStep.previewCmd}
-              />
-              <CopyBlock
-                label="1b. Execute approve"
-                hint="Replace <REQUEST_ID> with data.requestId from preview"
-                content={bundle.approveStep.executeCmd}
-              />
-            </div>
-          )}
-
-          {bundle.previewCmd && bundle.executeCmd && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
-              <div style={{ fontWeight: 600, fontSize: 14 }}>
-                {bundle.approveStep ? "Step 2: Claim slot" : "Two-step baw command"}
-              </div>
-              <CopyBlock
-                label="1. Preview transaction"
-                hint="Check simulationCode 000000000, parsedTx, and risks"
-                content={bundle.previewCmd}
-              />
-              <CopyBlock
-                label="2. Execute transaction"
-                hint="Paste data.requestId from the preview response"
-                content={bundle.executeCmd}
-              />
-            </div>
-          )}
-
-          <details>
-            <summary style={{ fontSize: 14 }}>Raw transaction JSON</summary>
-            <div style={{ marginTop: 10 }}>
-              <CopyBlock label="Raw call payload" content={rawPayloadJson} />
-            </div>
-          </details>
-        </>
-      )}
-
-      <CopyBlock
-        label="Plain-English prompt for your AI agent"
-        hint="Paste into your agent session"
-        content={bundle.agentPrompt}
-      />
+      <div style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
+        <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+          Copy the instructions and paste them into your AI agent’s chat.
+        </p>
+        <CopyBlock
+          label="Instructions for your AI agent"
+          hint="For the agent that controls this wallet"
+          content={bundle.agentPrompt}
+        />
+      </div>
 
       <details>
-        <summary style={{ fontSize: 14 }}>baw error codes and Developer Mode help</summary>
+        <summary style={{ fontSize: 14 }}>Technical details (CLI commands &amp; raw transaction)</summary>
+        <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12, minWidth: 0 }}>
+          {!bundle.bawSupported ? (
+            <>
+              <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>
+                  Runnable test network transaction payload (chain {ACTIVE_CHAIN.chainId})
+                </div>
+                <CopyBlock
+                  label={`Raw transaction JSON (chain ${ACTIVE_CHAIN.chainId})`}
+                  hint="Send with a registered test network .ai wallet"
+                  content={rawPayloadJson}
+                />
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>
+                  Mainnet CLI format (not runnable on test network)
+                </div>
+                {bundle.approveStep && (
+                  <>
+                    <div className="muted" style={{ fontSize: 13 }}>
+                      Step 1: Approve exact token spend (
+                      {formatTokenAmount(priceWei, payToken, { exact: true })}). Wait for
+                      confirmation before previewing Step 2 (or skip if existing allowance suffices).
+                    </div>
+                    <CopyBlock
+                      label="1a. Preview approve — Mainnet format"
+                      hint="Placeholder <TOKEN_MAINNET>; baw supports BSC mainnet (56) only"
+                      content={bundle.approveStep.illustrativePreviewCmd}
+                    />
+                  </>
+                )}
+                <CopyBlock
+                  label={
+                    bundle.approveStep
+                      ? "2a. Preview claim — Mainnet format"
+                      : "1. Preview — Mainnet format"
+                  }
+                  hint="Placeholder <YELLOWSLOT_MAINNET>; baw supports BSC mainnet (56) only"
+                  content={bundle.illustrativePreviewCmd}
+                />
+                <CopyBlock
+                  label={
+                    bundle.approveStep
+                      ? "2b. Execute — Mainnet format"
+                      : "2. Execute — Mainnet format"
+                  }
+                  hint="Paste data.requestId from the preview response on mainnet"
+                  content={bundle.illustrativeExecuteCmd}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              {bundle.approveStep && bundle.approveStep.previewCmd && bundle.approveStep.executeCmd && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>
+                    Step 1: Approve exact token spend (
+                    {formatTokenAmount(priceWei, payToken, { exact: true })})
+                  </div>
+                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                    Wait for this approval to confirm before previewing Step 2, or skip Step 1 if
+                    your existing allowance is already sufficient.
+                  </p>
+                  <CopyBlock
+                    label="1a. Preview approve"
+                    hint="Verify parsedTx and risks before executing"
+                    content={bundle.approveStep.previewCmd}
+                  />
+                  <CopyBlock
+                    label="1b. Execute approve"
+                    hint="Replace <REQUEST_ID> with data.requestId from preview"
+                    content={bundle.approveStep.executeCmd}
+                  />
+                </div>
+              )}
+
+              {bundle.previewCmd && bundle.executeCmd && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>
+                    {bundle.approveStep ? "Step 2: Claim slot" : "Two-step baw command"}
+                  </div>
+                  <CopyBlock
+                    label="1. Preview transaction"
+                    hint="Check simulationCode 000000000, parsedTx, and risks"
+                    content={bundle.previewCmd}
+                  />
+                  <CopyBlock
+                    label="2. Execute transaction"
+                    hint="Paste data.requestId from the preview response"
+                    content={bundle.executeCmd}
+                  />
+                </div>
+              )}
+
+              <CopyBlock label="Raw transaction JSON" content={rawPayloadJson} />
+            </>
+          )}
+        </div>
+      </details>
+
+      <details>
+        <summary style={{ fontSize: 14 }}>Technical details for agent wallet errors</summary>
         <ul className="data-list" style={{ marginTop: 8 }}>
           {BAW_ERROR_HELP.map((item) => (
             <li key={item.code} className="data-row" style={{ alignItems: "flex-start" }}>

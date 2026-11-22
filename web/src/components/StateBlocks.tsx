@@ -17,7 +17,7 @@ export function StubSkeleton({ count = 2 }: { count?: number }) {
 }
 
 export function EmptyState({
-  message = "No open drops yet — create the first one",
+  message = "No open drops right now.",
   showCreateLink = true,
 }: {
   message?: string;
@@ -46,7 +46,7 @@ export function ErrorState({
 }) {
   return (
     <div className="panel notice-error" role="alert" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <p style={{ margin: 0, color: "var(--error)", fontWeight: 600 }}>Could not load on-chain data</p>
+      <p style={{ margin: 0, color: "var(--error)", fontWeight: 600 }}>Could not load this information</p>
       <p style={{ margin: 0, fontSize: 14 }} className="muted">
         {message}
       </p>

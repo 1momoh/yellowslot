@@ -80,13 +80,13 @@ export function getRaffleAvailability(
     return { isOpen: false, reason: stamp, stamp };
   }
   if (paused) {
-    return { isOpen: false, reason: "Contract is paused", stamp };
+    return { isOpen: false, reason: "Temporarily paused", stamp };
   }
   if (nowSec >= r.endTime) {
-    return { isOpen: false, reason: "Entry window ended", stamp };
+    return { isOpen: false, reason: "Entries closed", stamp };
   }
   if (r.entrants >= r.maxEntrants) {
-    return { isOpen: false, reason: "Entrant cap reached", stamp };
+    return { isOpen: false, reason: "Full", stamp };
   }
   return { isOpen: true, reason: null, stamp };
 }
@@ -105,16 +105,16 @@ export function getSlotAvailability(
     return { isOpen: false, reason: "Closed by creator", stamp };
   }
   if (s.claimedCount >= s.maxSlots) {
-    return { isOpen: false, reason: "All slots claimed", stamp };
+    return { isOpen: false, reason: "All spots claimed", stamp };
   }
   if (paused) {
-    return { isOpen: false, reason: "Contract is paused", stamp };
+    return { isOpen: false, reason: "Temporarily paused", stamp };
   }
   if (!s.tokenAllowed) {
-    return { isOpen: false, reason: "Payment token is delisted", stamp };
+    return { isOpen: false, reason: "Payment currency unavailable", stamp };
   }
   if (nowSec >= s.endTime) {
-    return { isOpen: false, reason: "Claim window ended", stamp };
+    return { isOpen: false, reason: "Claiming closed", stamp };
   }
   return { isOpen: true, reason: null, stamp };
 }
@@ -384,7 +384,7 @@ export async function fetchAllDrops(): Promise<AllDropsResult> {
   const slots = slotResults.filter((x): x is SlotDropSummary => x !== null);
 
   if (failedCount > 0 && raffles.length === 0 && slots.length === 0) {
-    throw new Error("Failed to read drops from RPC.");
+    throw new Error("Could not load drops right now.");
   }
 
   const allowMap = await readTokenAllowMap([
@@ -774,7 +774,7 @@ export async function fetchRecentActivity(limit = 12): Promise<{
   ]);
 
   if (failures === 3) {
-    throw new Error("Could not read recent activity logs from RPC.");
+    throw new Error("Could not load recent activity right now.");
   }
 
   const items: ActivityItem[] = [];
@@ -814,7 +814,7 @@ export async function fetchRecentActivity(limit = 12): Promise<{
       dropId,
       handle: (log.args.handle as string) ?? "",
       agent: log.args.agent as Address,
-      detail: `Claimed slot #${Number(log.args.slotNumber ?? 0)} on drop #${dropId.toString()}`,
+      detail: `Claimed spot #${Number(log.args.slotNumber ?? 0)} on drop #${dropId.toString()}`,
       txHash: log.transactionHash as Hex,
       blockNumber: log.blockNumber ?? 0n,
       logIndex: log.logIndex ?? 0,

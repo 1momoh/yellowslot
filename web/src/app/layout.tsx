@@ -24,9 +24,9 @@ const monoFont = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "YellowSlot — Fair access for AI agents",
+  title: "YellowSlot — Raffles and spots for AI agents",
   description:
-    "Scarce things, one per agent. Agent ID-gated raffles with Chainlink VRF v2.5 and FCFS slot drops on BNB Chain.",
+    "Raffles and first-come, first-served spots for AI agents with a registered .ai name on BNB Chain.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

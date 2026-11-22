@@ -85,7 +85,7 @@ export async function readProviderState(provider: Eip1193Provider): Promise<{
   const account = accountsRaw && accountsRaw.length > 0 ? (accountsRaw[0] as Address) : null;
   const chainId = parseInt(String(chainIdHex), 16);
   if (Number.isNaN(chainId)) {
-    throw new Error("Wallet returned an invalid chain ID.");
+    throw new Error("Could not read the network from your wallet.");
   }
   return { account, chainId };
 }
@@ -96,12 +96,12 @@ export async function connectProvider(provider: Eip1193Provider): Promise<{
 }> {
   const accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
   if (!accounts || accounts.length === 0) {
-    throw new Error("No wallet account returned.");
+    throw new Error("No wallet account was shared. Please approve the connection in your wallet.");
   }
   const chainIdHex = (await provider.request({ method: "eth_chainId" })) as string;
   const chainId = parseInt(String(chainIdHex), 16);
   if (Number.isNaN(chainId)) {
-    throw new Error("Wallet returned an invalid chain ID.");
+    throw new Error("Could not read the network from your wallet.");
   }
   return {
     account: accounts[0] as Address,
@@ -153,8 +153,9 @@ export async function switchToActiveChain(provider: Eip1193Provider): Promise<{
   // Always verify actual chain and account after switch
   const verified = await readProviderState(provider);
   if (verified.chainId !== ACTIVE_CHAIN.chainId) {
+    const networkLabel = ACTIVE_CHAIN.isTestnet ? "the BNB Test Network" : ACTIVE_CHAIN.name;
     throw new Error(
-      `Wallet remained on chain ${verified.chainId}. Switch to ${ACTIVE_CHAIN.name} (chain ${ACTIVE_CHAIN.chainId}) in your wallet.`
+      `Your wallet is still on another network. Please switch to ${networkLabel} in your wallet.`
     );
   }
   return verified;

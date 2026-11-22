@@ -214,7 +214,7 @@ function RaffleDetailInner() {
         const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
         if (receipt.status === "reverted") {
           setTxStatus("reverted");
-          setTxError("Transaction was mined but reverted on-chain.");
+          setTxError("The transaction failed. Nothing was changed.");
         } else {
           setTxStatus("confirmed");
           await load(true);
@@ -237,7 +237,7 @@ function RaffleDetailInner() {
   if (!raffleId) {
     return (
       <EmptyState
-        message="Missing or invalid raffle ID. Choose a raffle from the drops rack."
+        message="This link doesn’t point to a raffle. Choose one from the drops page."
         showCreateLink={false}
       />
     );
@@ -248,7 +248,7 @@ function RaffleDetailInner() {
   if (!raffle) {
     return (
       <EmptyState
-        message={`Raffle #${raffleId.toString()} does not exist on this contract.`}
+        message={`Raffle #${raffleId.toString()} wasn't found.`}
         showCreateLink={false}
       />
     );
@@ -310,13 +310,12 @@ function RaffleDetailInner() {
 
       {!raffle.tokenAllowed && (
         <div className="notice">
-          Note: this prize token has been delisted for new drops. Entries remain open and the
-          escrowed prize is unaffected.
+          New raffles can no longer use this prize currency. This raffle keeps its original prize currency.
         </div>
       )}
 
       <div className="detail-grid">
-        {/* Left column: verified terms, winner, VRF deposit, entrants */}
+        {/* Left column: verified rules, winner, draw deposit, entrants */}
         <div style={{ display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
           <TermsBadge
             termsHash={raffle.termsHash}
@@ -331,7 +330,7 @@ function RaffleDetailInner() {
                 <h2 className="display" style={{ fontSize: 32 }}>
                   Winner
                 </h2>
-                <span className="stamp stamp-solid">Settled</span>
+                <span className="stamp stamp-solid">Paid</span>
               </div>
               <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 8 }}>
                 {raffle.winnerHandle ? (
@@ -361,7 +360,7 @@ function RaffleDetailInner() {
                       rel="noreferrer"
                       className="inline-link"
                     >
-                      Settlement tx
+                      Prize transfer
                     </a>
                   )}
                   {raffle.fulfillTxHash && (
@@ -371,7 +370,7 @@ function RaffleDetailInner() {
                       rel="noreferrer"
                       className="inline-link"
                     >
-                      VRF fulfillment tx
+                      View draw result
                     </a>
                   )}
                 </div>
@@ -379,10 +378,10 @@ function RaffleDetailInner() {
             </section>
           )}
 
-          {/* Deposit & contract facts */}
+          {/* Deposit & raffle facts */}
           <section className="panel">
             <h2 className="display" style={{ fontSize: 28, marginBottom: 12 }}>
-              Raffle details and VRF deposit
+              Raffle details
             </h2>
             <ul className="data-list" style={{ fontSize: 14 }}>
               <li className="data-row">
@@ -401,75 +400,93 @@ function RaffleDetailInner() {
                 <span className="mono tabular">{formatUtcDate(raffle.endTime)}</span>
               </li>
               <li className="data-row">
-                <span className="muted">Creator VRF deposit paid</span>
+                <span className="muted">Draw deposit paid</span>
                 <span className="mono tabular">{formatTokenAmount(raffle.drawFeePaid)}</span>
               </li>
               <li className="data-row">
-                <span className="muted">VRF subscription status</span>
-                <span className="mono tabular wrap-anywhere">
+                <span className="muted">Draw deposit status</span>
+                <span className="wrap-anywhere">
                   {raffle.subCanceled ? (
-                    "Closed (unused BNB reclaimed)"
+                    "Deposit closed"
                   ) : raffle.fundingError ? (
                     <span className="text-error">
-                      Unavailable (RPC error){" "}
+                      Unavailable right now{" "}
                       <button
                         type="button"
                         className="inline-link"
                         style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
                         onClick={() => load(false)}
                       >
-                        Retry
+                        Try again
                       </button>
                     </span>
+                  ) : needsTopUp ? (
+                    "More funds needed for the draw"
                   ) : (
-                    `${formatTokenAmount(raffle.fundingAvailable)} available / ${formatTokenAmount(
-                      raffle.fundingRequired
-                    )} required`
+                    "Deposit is open"
                   )}
                 </span>
               </li>
-              {raffle.vrfRequestId > 0n && (
+            </ul>
+            <details style={{ marginTop: 12 }}>
+              <summary style={{ fontSize: 13, color: "var(--fade)" }}>
+                Technical details
+              </summary>
+              <ul className="data-list" style={{ fontSize: 12, marginTop: 8 }}>
                 <li className="data-row">
-                  <span className="muted">VRF request ID</span>
-                  <span className="mono wrap-anywhere" style={{ fontSize: 12 }}>
-                    {raffle.vrfRequestId.toString()}
+                  <span className="muted">VRF subscription balance</span>
+                  <span className="mono tabular wrap-anywhere">
+                    {raffle.subCanceled
+                      ? "Closed (unused BNB reclaimed)"
+                      : raffle.fundingError
+                      ? "Unavailable"
+                      : `${formatTokenAmount(raffle.fundingAvailable)} available / ${formatTokenAmount(
+                          raffle.fundingRequired
+                        )} required`}
                   </span>
                 </li>
-              )}
-            </ul>
+                {raffle.vrfRequestId > 0n && (
+                  <li className="data-row">
+                    <span className="muted">VRF request ID</span>
+                    <span className="mono wrap-anywhere">{raffle.vrfRequestId.toString()}</span>
+                  </li>
+                )}
+              </ul>
+            </details>
           </section>
 
-          {/* Permissionless actions */}
+          {/* Next steps */}
           <section className="panel" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div>
               <h2 className="display" style={{ fontSize: 28 }}>
-                Permissionless actions
+                Next steps
               </h2>
               <p className="muted" style={{ margin: "4px 0 0", fontSize: 14 }}>
-                Anyone with a browser wallet can advance a raffle once its on-chain condition is met.
+                Anyone with a connected wallet can take the available actions. Prizes go to the winner. Refunds go to the creator.
               </p>
             </div>
 
             {!hasAnyAction ? (
               <p className="muted" style={{ margin: 0, fontSize: 14 }}>
                 {raffle.state === 1
-                  ? `No actions eligible yet. Draw opens at ${formatUtcDate(raffle.endTime)}.`
+                  ? `The draw can start after entries close at ${formatUtcDate(raffle.endTime)}.`
                   : raffle.state === 2
-                  ? "Waiting for Chainlink VRF v2.5 fulfillment."
-                  : "All lifecycle steps for this raffle are complete."}
+                  ? "Waiting for the random draw result from Chainlink."
+                  : "No actions are available for this raffle."}
               </p>
             ) : (
               <>
                 <WalletBar wallet={wallet} onChange={setWallet} compact />
                 {drawWindowOpen && needsTopUp && (
                   <div className="notice">
-                    VRF subscription is short by {formatTokenAmount(topUpShortfall, undefined, { exact: true })}.
-                    Top up VRF funding before requesting the draw.
+                    The draw deposit is short by{" "}
+                    {formatTokenAmount(topUpShortfall, undefined, { exact: true })}. Top it up
+                    before picking the winner.
                   </div>
                 )}
                 {drawWindowOpen && raffle.fundingError && (
                   <div className="notice notice-error">
-                    Could not verify VRF funding balance. Refresh before requesting the draw.
+                    Could not check the draw deposit balance. Refresh before picking the winner.
                   </div>
                 )}
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
@@ -480,7 +497,7 @@ function RaffleDetailInner() {
                       disabled={!wallet || !!wrongChain || txBusy || !canRequestDraw}
                       onClick={() => runAction("requestDraw")}
                     >
-                      Request draw (VRF)
+                      Start the random draw
                     </button>
                   )}
                   {canSettle && (
@@ -490,7 +507,7 @@ function RaffleDetailInner() {
                       disabled={!wallet || !!wrongChain || txBusy}
                       onClick={() => runAction("settle")}
                     >
-                      Settle and push prize
+                      Send the prize
                     </button>
                   )}
                   {canReclaim && (
@@ -500,7 +517,7 @@ function RaffleDetailInner() {
                       disabled={!wallet || !!wrongChain || txBusy}
                       onClick={() => runAction("reclaimDrawFee")}
                     >
-                      Reclaim unused VRF deposit
+                      Return leftover deposit
                     </button>
                   )}
                   {canRefundEmpty && (
@@ -510,7 +527,7 @@ function RaffleDetailInner() {
                       disabled={!wallet || !!wrongChain || txBusy}
                       onClick={() => runAction("refundEmpty")}
                     >
-                      Refund empty raffle
+                      Refund prize (no entries)
                     </button>
                   )}
                   {canRefundUndrawn && (
@@ -520,7 +537,7 @@ function RaffleDetailInner() {
                       disabled={!wallet || !!wrongChain || txBusy}
                       onClick={() => runAction("refundUndrawn")}
                     >
-                      Refund undrawn (14d grace elapsed)
+                      Refund prize (no draw after 14 days)
                     </button>
                   )}
                   {canAbortStuck && (
@@ -530,7 +547,7 @@ function RaffleDetailInner() {
                       disabled={!wallet || !!wrongChain || txBusy}
                       onClick={() => runAction("abortStuckDraw")}
                     >
-                      Abort stuck draw (30d elapsed)
+                      Cancel delayed draw and refund prize
                     </button>
                   )}
                   {needsTopUp && (
@@ -540,17 +557,32 @@ function RaffleDetailInner() {
                       disabled={!wallet || !!wrongChain || txBusy}
                       onClick={() => runAction("topUpDraw", topUpShortfall)}
                     >
-                      Top up VRF ({formatTokenAmount(topUpShortfall, undefined, { exact: true })})
+                      Top up draw deposit ({formatTokenAmount(topUpShortfall, undefined, { exact: true })})
                     </button>
                   )}
                 </div>
 
+                <div className="mono muted" style={{ fontSize: 11 }}>
+                  Contract calls:{" "}
+                  {[
+                    drawWindowOpen && "requestDraw",
+                    canSettle && "settle",
+                    canReclaim && "reclaimDrawFee",
+                    canRefundEmpty && "refundEmpty",
+                    canRefundUndrawn && "refundUndrawn",
+                    canAbortStuck && "abortStuckDraw",
+                    needsTopUp && "topUpDraw",
+                  ]
+                    .filter(Boolean)
+                    .join(", ")}
+                </div>
+
                 {txHash && (
                   <div className={txStatus === "reverted" ? "notice notice-error" : "notice"}>
-                    {txStatus === "pending" && "Transaction pending confirmation: "}
+                    {txStatus === "pending" && "Waiting for confirmation: "}
                     {txStatus === "confirmed" && "Transaction confirmed: "}
-                    {txStatus === "reverted" && "Transaction reverted on-chain: "}
-                    {txStatus === "timeout" && "Still pending (timed out waiting for receipt): "}
+                    {txStatus === "reverted" && "Transaction failed: "}
+                    {txStatus === "timeout" && "Still waiting for confirmation: "}
                     <a
                       href={explorerTxUrl(txHash)}
                       target="_blank"
@@ -579,7 +611,7 @@ function RaffleDetailInner() {
               }}
             >
               <h2 className="display" style={{ fontSize: 28 }}>
-                Entrants ({raffle.entrants})
+                Entries ({raffle.entrants})
               </h2>
               {raffle.entrants > 0 && (
                 <span className="mono muted" style={{ fontSize: 12 }}>
@@ -590,14 +622,14 @@ function RaffleDetailInner() {
 
             {raffle.logsError && (
               <div className="notice" style={{ marginBottom: 12 }}>
-                Some event logs could not be loaded from RPC; transaction links may be incomplete.{" "}
+                Some entry details couldn&apos;t be loaded right now.{" "}
                 <button
                   type="button"
                   className="inline-link"
                   style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
                   onClick={() => load(false)}
                 >
-                  Retry
+                  Try again
                 </button>
               </div>
             )}
@@ -649,7 +681,7 @@ function RaffleDetailInner() {
                             className="mono muted inline-link"
                             style={{ fontSize: 12 }}
                           >
-                            Tx
+                            View transaction
                           </a>
                         )}
                       </div>

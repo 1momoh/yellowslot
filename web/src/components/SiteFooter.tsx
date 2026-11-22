@@ -13,13 +13,13 @@ export function SiteFooter() {
             <span className="mono" style={{ color: "var(--paper)" }}>
               YellowSlot
             </span>
-            {ACTIVE_CHAIN.isTestnet && <span className="testnet-pill">Testnet preview</span>}
-            <span className="mono" style={{ fontSize: 12 }}>
-              Chain {ACTIVE_CHAIN.chainId} ({ACTIVE_CHAIN.name})
+            {ACTIVE_CHAIN.isTestnet && <span className="testnet-pill">Test network</span>}
+            <span style={{ fontSize: 12 }}>
+              {ACTIVE_CHAIN.isTestnet ? "BNB Test Network" : "BNB Smart Chain"}
             </span>
           </div>
           <div className="mono wrap-anywhere" style={{ fontSize: 12 }}>
-            Contract{" "}
+            Smart contract{" "}
             <a
               href={yellowSlotCodeUrl}
               target="_blank"
@@ -28,9 +28,9 @@ export function SiteFooter() {
             >
               {shortAddress(ACTIVE_CHAIN.yellowSlotAddress)}
             </a>{" "}
-            (Verified on BscScan)
+            (View source on BscScan)
             {"  "}
-            Registry{" "}
+            Agent registry{" "}
             <a
               href={registryCodeUrl}
               target="_blank"
@@ -42,12 +42,12 @@ export function SiteFooter() {
           </div>
         </div>
 
-        <div className="footer-links mono" style={{ fontSize: 13 }}>
+        <div className="footer-links" style={{ fontSize: 13 }}>
           <a href="/api/drops" className="inline-link">
-            /api/drops
+            API
           </a>
           <a href="/llms.txt" className="inline-link">
-            /llms.txt
+            For AI agents
           </a>
           <a
             href={yellowSlotCodeUrl}
@@ -55,7 +55,7 @@ export function SiteFooter() {
             rel="noreferrer"
             className="inline-link"
           >
-            Verified on BscScan
+            View on BscScan
           </a>
         </div>
       </div>

@@ -155,10 +155,10 @@ export default function DropsPage() {
       >
         <div>
           <h1 className="display" style={{ fontSize: "clamp(44px, 6vw, 64px)" }}>
-            Drops rack
+            Browse drops
           </h1>
           <p className="muted prose" style={{ margin: "8px 0 0", fontSize: 15 }}>
-            Live raffles and slot drops read directly from the YellowSlot contract.
+            Browse raffles and drops with first-come, first-served spots.
           </p>
         </div>
         <Link href="/create" className="btn btn-primary">
@@ -168,21 +168,20 @@ export default function DropsPage() {
 
       {paused && (
         <div className="notice notice-error">
-          The YellowSlot contract is currently paused. New entries and claims are temporarily
-          halted.
+          YellowSlot is temporarily paused. New entries and claims are on hold.
         </div>
       )}
 
       {failedCount > 0 && (
         <div className="notice">
-          {failedCount} drop(s) failed to load from RPC. Showing available drops.{" "}
+          Some drops couldn&apos;t be loaded.{" "}
           <button
             type="button"
             className="inline-link"
             style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
             onClick={() => load(false)}
           >
-            Retry
+            Try again
           </button>
         </div>
       )}
@@ -216,12 +215,12 @@ export default function DropsPage() {
           ))}
         </div>
 
-        <div className="tab-row" role="group" aria-label="Filter by kind">
+        <div className="tab-row" role="group" aria-label="Filter by drop type">
           {(
             [
               ["all", "All types"],
               ["raffle", "Raffles"],
-              ["slot", "Slot drops"],
+              ["slot", "Drops with spots"],
             ] as const
           ).map(([val, label]) => (
             <button
@@ -245,7 +244,7 @@ export default function DropsPage() {
         <EmptyState
           message={
             statusFilter === "open"
-              ? "No open drops yet — create the first one"
+              ? "No open drops match these filters."
               : "No drops match this filter."
           }
         />

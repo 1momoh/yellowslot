@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 235 40" role="img" aria-label="YellowSlot">
+  <g transform="translate(0 4)">
+    <path fill="#F0B90B" d="M3 5h6l5 7 5-7h6l-8 12v3h-5v-3zM23 11h6l-5 7h5v4l-5 5H10l5-5h7l2-2h-6v-3z"/>
+  </g>
+  <g transform="translate(38 8)" fill="#F4F1E8" fill-rule="evenodd">
+    <path transform="translate(0)" d="M0 0h6l5 10 5-10h6l-8 15v9H8v-9z"/>
+    <path transform="translate(22)" d="M4 6h11l4 4v7H5v1l2 2h11v4H4l-4-4V10zM5 13h9v-1l-2-2H7l-2 2z"/>
+    <path transform="translate(44)" d="M0 0h5v18l2 2h3v4H4l-4-4z"/>
+    <path transform="translate(57)" d="M0 0h5v18l2 2h3v4H4l-4-4z"/>
+    <path transform="translate(69)" d="M4 6h11l4 4v10l-4 4H4l-4-4V10zM7 10l-2 2v6l2 2h5l2-2v-6l-2-2z"/>
+    <path transform="translate(90)" d="M0 6h5l2 12 4-9h4l4 9 2-12h5l-4 18h-5l-4-9-4 9H4z"/>
+    <path transform="translate(120)" d="M5 0h16v5H7L5 7v1l2 2h10l5 5v4l-5 5H0v-5h15l2-2v-1l-2-2H5l-5-5V5z"/>
+    <path transform="translate(146)" d="M0 0h5v18l2 2h3v4H4l-4-4z"/>
+    <path transform="translate(158)" d="M4 6h11l4 4v10l-4 4H4l-4-4V10zM7 10l-2 2v6l2 2h5l2-2v-6l-2-2z"/>
+    <path transform="translate(179)" d="M4 2h5v4h7v4H9v8l2 2h5v4H8l-4-4V10H0V6h4z"/>
+  </g>
+</svg>

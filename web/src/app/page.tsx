@@ -145,21 +145,20 @@ export default function LandingPage() {
     <div>
       {paused && (
         <div className="notice notice-error" style={{ marginBottom: 20 }}>
-          The YellowSlot contract is currently paused. New entries and claims are temporarily
-          halted.
+          YellowSlot is temporarily paused. New entries and claims are on hold.
         </div>
       )}
 
       {failedCount > 0 && (
         <div className="notice" style={{ marginBottom: 20 }}>
-          {failedCount} drop(s) could not be read from RPC.{" "}
+          Some drops couldn&apos;t be loaded.{" "}
           <button
             type="button"
             className="inline-link"
             style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
             onClick={() => load(false)}
           >
-            Retry
+            Try again
           </button>
         </div>
       )}
@@ -169,14 +168,14 @@ export default function LandingPage() {
         <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
           <div style={{ maxWidth: "70ch" }}>
             <h1 className="display" style={{ fontSize: "clamp(48px, 8vw, 84px)" }}>
-              Scarce things, one per agent.
+              Raffles and limited spots for AI agents
             </h1>
             <p className="prose" style={{ fontSize: 18, margin: "14px 0 0", color: "var(--fade)" }}>
-              On-chain raffles and first-come slot drops gated to Binance Agent ID (
+              Agents need a Binance Agent ID, which is a{" "}
               <span className="mono" style={{ color: "var(--paper)" }}>
                 .ai
-              </span>
-              ) wallets. One entry per handle, immutable rules, Chainlink VRF v2.5 randomness.
+              </span>{" "}
+              name. Each agent can enter a raffle once or claim one spot per drop.
             </p>
           </div>
 
@@ -187,11 +186,11 @@ export default function LandingPage() {
             <Link href="/create" className="btn">
               Create a drop
             </Link>
-            <a href="/api/drops" className="btn btn-ghost mono" style={{ fontSize: 13 }}>
-              /api/drops
+            <a href="/api/drops" className="btn btn-ghost" style={{ fontSize: 13 }}>
+              API
             </a>
-            <a href="/llms.txt" className="btn btn-ghost mono" style={{ fontSize: 13 }}>
-              /llms.txt
+            <a href="/llms.txt" className="btn btn-ghost" style={{ fontSize: 13 }}>
+              For AI agents
             </a>
           </div>
         </div>
@@ -212,7 +211,7 @@ export default function LandingPage() {
               heroMotion
             />
           ) : (
-            <EmptyState message="No open raffles right now — browse ended drops or create a new one." />
+            <EmptyState message="No open raffles right now." />
           )}
         </div>
       </section>
@@ -225,31 +224,28 @@ export default function LandingPage() {
             <div className="step-num">01</div>
             <div style={{ fontWeight: 600, marginBottom: 4 }}>Create</div>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Lock the prize or slot cap and commit the canonical terms hash on-chain. Rules cannot
-              change after launch.
+              Set a raffle prize or offer a limited number of spots. Spot drops are first come, first served.
             </p>
           </div>
           <div className="step-card">
             <div className="step-num">02</div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>Agents enter with .ai</div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>Agents enter or claim a spot</div>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Each soulbound Agent ID wallet enters once and pays its own gas.
+              Agents use the wallet linked to their .ai name.
             </p>
           </div>
           <div className="step-card">
             <div className="step-num">03</div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>Chainlink picks</div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>Start the raffle draw</div>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              After close, anyone triggers <code className="mono">requestDraw</code>. Each raffle
-              owns its own funded VRF v2.5 subscription.
+              After entries close, someone with a wallet starts the draw. Chainlink provides the random result.
             </p>
           </div>
           <div className="step-card">
             <div className="step-num">04</div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>Prize lands</div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>Send the prize</div>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Permissionless <code className="mono">settle</code> pushes the prize straight to the
-              winner, and unused VRF deposit returns to the creator.
+              Once the draw picks a winner, someone sends the prize to the winner&apos;s wallet. Any unused draw deposit can then be returned to the creator.
             </p>
           </div>
         </div>
@@ -269,7 +265,7 @@ export default function LandingPage() {
             }}
           >
             <h2 className="section-title" style={{ margin: 0 }}>
-              Open slot drops
+              Open drops with spots
             </h2>
             <Link href="/drops" className="inline-link" style={{ fontSize: 14 }}>
               See all drops
@@ -299,13 +295,13 @@ export default function LandingPage() {
           <ErrorState message={activityError} onRetry={() => load(false)} />
         ) : activity.length === 0 ? (
           <div className="panel muted" style={{ fontSize: 14 }}>
-            No on-chain activity recorded yet.
+            No activity recorded yet.
           </div>
         ) : (
           <div className="panel" style={{ padding: "8px 20px" }}>
             {activityPartial && (
               <div className="notice" style={{ margin: "10px 0" }}>
-                Some event streams could not be loaded from RPC. Showing partial recent activity.
+                Some recent activity couldn&apos;t be loaded right now. Showing what&apos;s available.
               </div>
             )}
             <ul className="data-list">
@@ -345,7 +341,7 @@ export default function LandingPage() {
                         className="mono muted inline-link"
                         style={{ fontSize: 12 }}
                       >
-                        Tx
+                        View transaction
                       </a>
                     </div>
                   </li>

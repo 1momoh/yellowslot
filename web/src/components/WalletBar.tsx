@@ -96,7 +96,7 @@ export function WalletBar({
       if (!current || current.provider !== latest.provider) return;
       if (!verified.account) {
         onChangeRef.current(null);
-        setError("Wallet disconnected during network switch.");
+        setError("Your wallet disconnected while switching networks. Please connect again.");
         return;
       }
       onChangeRef.current({
@@ -112,6 +112,7 @@ export function WalletBar({
   }
 
   const wrongChain = wallet && wallet.chainId !== ACTIVE_CHAIN.chainId;
+  const networkLabel = ACTIVE_CHAIN.isTestnet ? "BNB Test Network" : ACTIVE_CHAIN.name;
 
   return (
     <div
@@ -129,17 +130,18 @@ export function WalletBar({
       >
         <div style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 600, fontSize: 14 }}>
-            {wallet ? `Connected: ${wallet.walletName}` : "Browser wallet"}
+            {wallet ? `Connected: ${wallet.walletName}` : "Your wallet"}
           </div>
           {wallet ? (
             <div className="mono wrap-anywhere" style={{ fontSize: 13, color: "var(--yellow)", marginTop: 2 }}>
-              {shortAddress(wallet.account)} (chain {wallet.chainId})
+              {shortAddress(wallet.account)}
+              {wrongChain ? " (wrong network)" : ""}
             </div>
           ) : (
             <div className="muted" style={{ fontSize: 13 }}>
               {discovered.length > 0
-                ? "Connect an injected browser wallet (EIP-6963 / EIP-1193)."
-                : "No browser wallet detected. Install MetaMask, Rabby, or Binance Web3 extension."}
+                ? "Connect your browser wallet to continue."
+                : "No wallet found in this browser. Open this page in a browser with a wallet installed and enabled."}
             </div>
           )}
         </div>
@@ -165,7 +167,7 @@ export function WalletBar({
               disabled={busy}
               onClick={handleSwitch}
             >
-              Switch to {ACTIVE_CHAIN.name} ({ACTIVE_CHAIN.chainId})
+              Switch to {networkLabel}
             </button>
           )}
 
@@ -184,8 +186,7 @@ export function WalletBar({
 
       {wrongChain && (
         <div className="notice notice-error">
-          Your wallet is on chain {wallet.chainId}. Switch to {ACTIVE_CHAIN.name} (chain{" "}
-          {ACTIVE_CHAIN.chainId}) to send transactions.
+          Your wallet is on the wrong network. Switch to {networkLabel} to continue.
         </div>
       )}
 

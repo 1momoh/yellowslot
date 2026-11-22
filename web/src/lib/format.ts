@@ -50,9 +50,9 @@ export function slotStampLabel(
   opts?: { paused?: boolean; tokenAllowed?: boolean }
 ): string {
   if (closed) return "Closed";
-  if (claimed >= maxSlots) return "Sold out";
+  if (claimed >= maxSlots) return "All spots claimed";
   if (opts?.paused) return "Paused";
-  if (opts?.tokenAllowed === false) return "Delisted";
+  if (opts?.tokenAllowed === false) return "Payment currency unavailable";
   if (nowSec >= endTime) return "Ended";
   return "Open";
 }

@@ -51,7 +51,7 @@ export function RaffleStub({
         <div className="ticket-serial-row">
           <span className="ticket-serial">{serial}</span>
           <span className="muted" style={{ fontSize: 13 }}>
-            Raffle (Chainlink VRF v2.5)
+            Raffle
           </span>
         </div>
 
@@ -102,7 +102,7 @@ export function RaffleStub({
         </div>
 
         <div className="mono" style={{ fontSize: 12, color: "var(--fade)" }}>
-          One per .ai ID
+          One entry per registered .ai name
         </div>
       </div>
     </article>
@@ -148,7 +148,7 @@ export function SlotStub({
 
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <span className="muted" style={{ fontSize: 12 }}>
-            {isFree ? "Free allowlist" : "Paid pass"}
+            {isFree ? "Free spot" : "Paid spot"}
           </span>
           <span
             className="display tabular ticket-slot-price wrap-anywhere"
@@ -166,7 +166,7 @@ export function SlotStub({
       <div className="ticket-body">
         <div className="ticket-serial-row">
           <span className="muted" style={{ fontSize: 13 }}>
-            Slot drop (FCFS)
+            First come, first served
           </span>
           <span className="mono tabular" style={{ fontSize: 13, color: "var(--yellow)" }}>
             {availability.isOpen ? formatCountdown(slot.endTime, nowSec) : stamp}
@@ -179,7 +179,7 @@ export function SlotStub({
               {Math.max(0, slot.maxSlots - slot.claimedCount)}
             </span>
             <span className="muted" style={{ fontSize: 15 }}>
-              of {slot.maxSlots} slots left
+              of {slot.maxSlots} spots left
             </span>
           </div>
           {description && (

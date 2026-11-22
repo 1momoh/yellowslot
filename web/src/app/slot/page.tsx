@@ -165,7 +165,7 @@ function SlotDetailInner() {
         const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
         if (receipt.status === "reverted") {
           setTxStatus("reverted");
-          setTxError("Close transaction was mined but reverted on-chain.");
+          setTxError("Could not close the drop. Refresh to check its current status.");
         } else {
           setTxStatus("confirmed");
           await load(true);
@@ -188,7 +188,7 @@ function SlotDetailInner() {
   if (!slotId) {
     return (
       <EmptyState
-        message="Missing or invalid slot drop ID. Choose one from the drops rack."
+        message="This link doesn’t point to a spot drop. Choose one from the drops page."
         showCreateLink={false}
       />
     );
@@ -199,7 +199,7 @@ function SlotDetailInner() {
   if (!slot) {
     return (
       <EmptyState
-        message={`Slot drop #${slotId.toString()} does not exist on this contract.`}
+        message={`Spot drop #${slotId.toString()} wasn't found.`}
         showCreateLink={false}
       />
     );
@@ -233,7 +233,7 @@ function SlotDetailInner() {
 
           <section className="panel">
             <h2 className="display" style={{ fontSize: 28, marginBottom: 12 }}>
-              Slot drop details
+              Spot drop details
             </h2>
             <ul className="data-list" style={{ fontSize: 14 }}>
               <li className="data-row">
@@ -248,7 +248,7 @@ function SlotDetailInner() {
                 </a>
               </li>
               <li className="data-row">
-                <span className="muted">Price per slot</span>
+                <span className="muted">Price per spot</span>
                 <span className="mono tabular">
                   {slot.price === 0n
                     ? "Free"
@@ -268,8 +268,7 @@ function SlotDetailInner() {
             </ul>
             {slot.price > 0n && (
               <p className="muted" style={{ margin: "12px 0 0", fontSize: 13 }}>
-                Paid slot proceeds are credited directly to the creator and are not escrowed to
-                off-chain delivery.
+                Payments go to the creator&apos;s withdrawable balance. The creator is responsible for delivering anything promised outside YellowSlot.
               </p>
             )}
           </section>
@@ -281,7 +280,7 @@ function SlotDetailInner() {
               </h2>
               <p className="muted" style={{ margin: 0, fontSize: 13 }}>
                 Only the creator ({shortAddress(slot.creator)}) can close this drop early to stop
-                further claims.
+                new claims.
               </p>
               <WalletBar wallet={wallet} onChange={setWallet} compact />
               <div>
@@ -291,15 +290,18 @@ function SlotDetailInner() {
                   disabled={!isCreator || !!wrongChain || txBusy}
                   onClick={handleCloseDrop}
                 >
-                  Close slot drop
+                  Close drop early
                 </button>
+              </div>
+              <div className="mono muted" style={{ fontSize: 11 }}>
+                Closing this drop leaves existing claims in place.
               </div>
               {txHash && (
                 <div className={txStatus === "reverted" ? "notice notice-error" : "notice"}>
-                  {txStatus === "pending" && "Close transaction pending: "}
-                  {txStatus === "confirmed" && "Close transaction confirmed: "}
-                  {txStatus === "reverted" && "Close transaction reverted on-chain: "}
-                  {txStatus === "timeout" && "Still pending (timed out waiting for receipt): "}
+                  {txStatus === "pending" && "Waiting for confirmation: "}
+                  {txStatus === "confirmed" && "Drop closed: "}
+                  {txStatus === "reverted" && "Transaction failed: "}
+                  {txStatus === "timeout" && "Still waiting for confirmation: "}
                   <a
                     href={explorerTxUrl(txHash)}
                     target="_blank"
@@ -317,23 +319,23 @@ function SlotDetailInner() {
           {/* Claimants list */}
           <section className="panel">
             <h2 className="display" style={{ fontSize: 28, marginBottom: 10 }}>
-              Claimed slots ({slot.claimedCount})
+              Claimed spots ({slot.claimedCount})
             </h2>
             {slot.claimsError ? (
               <div className="notice notice-error">
-                Could not load claim logs from RPC.{" "}
+                Could not load claims right now.{" "}
                 <button
                   type="button"
                   className="inline-link"
                   style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
                   onClick={() => load(false)}
                 >
-                  Retry
+                  Try again
                 </button>
               </div>
             ) : slot.claims.length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-                No slots claimed yet.
+                No spots claimed yet.
               </p>
             ) : (
               <ul className="data-list">
@@ -362,7 +364,7 @@ function SlotDetailInner() {
                         className="mono muted inline-link"
                         style={{ fontSize: 12 }}
                       >
-                        Tx
+                        View transaction
                       </a>
                     </div>
                   </li>
