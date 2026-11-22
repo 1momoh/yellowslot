@@ -4,20 +4,39 @@ Agent ID-gated raffles (Chainlink VRF v2.5) and FCFS slot drops (free allowlists
 
 ## Architecture
 
-- [`src/YellowSlot.sol`](src/YellowSlot.sol) — Core contract with immutable Agent ID registry, immutable Chainlink VRF v2.5 coordinator, isolated per-raffle VRF subscriptions, minimal VRF callback + permissionless settlement with automatic prize push (and credit fallback), pull-based withdrawals (`withdraw` / `withdrawTo`), and operator pause/allowlist controls.
+- [`src/YellowSlot.sol`](src/YellowSlot.sol) — Core contract with immutable Agent ID registry, immutable Chainlink VRF v2.5 coordinator, isolated per-raffle VRF subscriptions, minimal VRF callback + permissionless settlement with gas-bounded prize push (and credit fallback), authenticated VRF retry, strand-protection exits, standalone fee reclaim, pull-based withdrawals (`withdraw` / `withdrawTo`), and operator pause/allowlist controls.
 - [`src/interfaces/IAgentRegistry.sol`](src/interfaces/IAgentRegistry.sol) — Minimal view interface for the soulbound `HandleRegistry`.
-- [`src/interfaces/IVRFCoordinatorV2Plus.sol`](src/interfaces/IVRFCoordinatorV2Plus.sol) — Minimal Chainlink VRF v2.5 coordinator interface (including `cancelSubscription`).
+- [`src/interfaces/IVRFCoordinatorV2Plus.sol`](src/interfaces/IVRFCoordinatorV2Plus.sol) — Minimal Chainlink VRF v2.5 coordinator interface (`createSubscription`, `addConsumer`, `fundSubscriptionWithNative`, `cancelSubscription`, `requestRandomWords`, `pendingRequestExists`, `s_provingKeys`, `s_config`).
 - [`src/mocks/MockAgentRegistry.sol`](src/mocks/MockAgentRegistry.sol) — Testnet/local soulbound Agent ID registry with open `mint(handle)` and owner `mintTo(handle, to)`.
-- [`script/Deploy.s.sol`](script/Deploy.s.sol) — Deployment script supporting only BSC Testnet (chain 97) and BSC Mainnet (chain 56) with strict range checks, code checks, and mainnet guards (`ALLOW_MAINNET=1`, explicit `OPERATOR_ADDRESS`, pinned mainnet registry).
+- [`script/Deploy.s.sol`](script/Deploy.s.sol) — Deployment script supporting only BSC Testnet (chain 97) and BSC Mainnet (chain 56) with strict range checks, coordinator proving-key & config preflight, explicit `OPERATOR` on all chains, and mainnet guards (`ALLOW_MAINNET=1`, pinned mainnet registry, pinned mainnet USDT `0x55d398326f99059fF775485246999027B3197955`).
+
+## Raffle State Machine
+
+```text
+None ──(createRaffle)──> Open ──(requestDraw)──> Drawing ──(rawFulfillRandomWords)──> Drawn ──(settle)──> Completed
+                           │                        │
+                           ├──(refundEmpty)─────────┼──> Refunded
+                           ├──(refundUndrawn, 14d)──┤
+                           │                        └──(abortStuckDraw, 30d, pending)──> Refunded
+                           │
+                     (Completed or Refunded) ──(reclaimDrawFee)──> unused native BNB credited to creator
+```
 
 ## Security & Operational Model
 
-- **Minimal VRF callback & permissionless settlement**: `rawFulfillRandomWords` only validates the coordinator and active request, stores `randomWord`, transitions `Drawing -> Drawn`, clears `requestIdToRaffleId`, and emits `RandomnessFulfilled`. Anyone can then call `settle(id)` to select the winner in O(1) (`entrants[randomWord % n]`) and push the prize automatically (50,000 gas stipend for BNB; atomic exact-delta transfer for ERC-20). If pushing fails, the prize is credited to the winner's pull balance (`PrizeCredited`).
-- **Stale request recovery (`rerequestDraw`)**: If a raffle remains in `Drawing` for at least `STALE_REQUEST_AFTER` (7 days), anyone may call `rerequestDraw(id)` to issue a fresh VRF request. Any late callback from the superseded request is ignored. Trade-off: recovers stranded raffles at the cost of a new VRF fee (funded via `topUpDraw(id)` if needed) and discarding a delayed fulfillment of the prior request.
-- **Isolated per-raffle VRF subscriptions**: Each `createRaffle` creates its own VRF v2.5 subscription, adds `YellowSlot` as consumer, and funds it with the snapshotted `drawFee` (`>= MIN_DRAW_FEE = 0.0005 BNB`). Anyone can top up an active raffle's subscription via `topUpDraw(id)`. After `settle` or `refundEmpty`, `YellowSlot` cancels the raffle's subscription in a `try/catch` and credits any unused BNB back to the creator; if cancellation fails (`SubscriptionCancelFailed`), anyone can retry later via `reclaimDrawFee(id)`. `receive()` only accepts BNB from the immutable VRF coordinator.
-- **Token allowlist & safety**: Only vetted, fixed-balance, non-rebasing BEP-20 tokens (e.g. BSC USDT) should be allowlisted. Both inbound (`_pullExactToken`) and outbound (`_pushExactToken`) ERC-20 transfers enforce exact contract and recipient balance deltas. Delisting a token (`setTokenAllowed(token, false)`) blocks new raffles, new slot drops, and new claims on existing paid drops, but **never** blocks `settle`, `refundEmpty`, `withdraw`, or `withdrawTo`.
-- **Pooled credits & `withdrawTo`**: Credits are pooled per `(account, token)` across raffle prize fallbacks, empty-raffle refunds, reclaimed draw fees, and paid slot-drop proceeds. Per-drop gross proceeds can be reconstructed from `SlotClaimed` events. Credit owners can redeem via `withdraw(token)` or `withdrawTo(token, recipient)` (e.g. for smart wallets that reject direct BNB transfers).
-- **Pause semantics**: The immutable operator can pause `createRaffle`, `enterRaffle`, `createSlotDrop`, and `claimSlot`. Block time continues while paused and deadlines are not extended on unpause, which shortens the practical entry/claim window. `requestDraw`, `rerequestDraw`, `rawFulfillRandomWords`, `settle`, `refundEmpty`, `topUpDraw`, `reclaimDrawFee`, `closeSlotDrop`, `withdraw`, and `withdrawTo` are never blocked by pause.
+- **Minimal VRF callback & permissionless settlement**: `rawFulfillRandomWords` only validates the coordinator and active request, stores `randomWord`, transitions `Drawing -> Drawn`, clears `requestIdToRaffleId`, and emits `RandomnessFulfilled`. `MIN_CALLBACK_GAS_LIMIT` is `150_000` (`>= 2x` measured cold callback gas). Anyone can then call `settle(id)` to select the winner in O(1) (`entrants[randomWord % n]`) and push the prize automatically: native BNB uses a zero-output assembly `CALL` (`50_000` gas, discarding returndata) and ERC-20 uses a gas-bounded self-call (`100_000` gas) with `SETTLE_FALLBACK_GAS_RESERVE` (`60_000` gas) reserved so the fallback credit (`PrizeCredited`) always fits.
+- **Authenticated retry (`rerequestDraw`)**: Timed supersession is not used; valid randomness is never discarded. `rerequestDraw(id)` is allowed **only** when `state == Drawing` **and** `vrfCoordinator.pendingRequestExists(subId) == false`. Because each raffle owns an isolated subscription with `YellowSlot` as sole consumer, having no pending request while `Drawing` proves the coordinator consumed the request with a failed callback and the original randomness can never be delivered. If a request is still pending (e.g. insufficient balance), the only remedy is `topUpDraw(id)`.
+- **Strand protection (`VRFLaneUnavailable`, `refundUndrawn`, `abortStuckDraw`)**:
+  - `requestDraw` and `rerequestDraw` first verify that `s_provingKeys(vrfKeyHash).exists == true` and that `s_config()` bounds (`minimumRequestConfirmations <= requestConfirmations` and `maxGasLimit >= callbackGasLimit`) are compatible; otherwise they revert with `VRFLaneUnavailable` and leave the raffle `Open` (or `Drawing`).
+  - `refundUndrawn(id)`: anyone may refund an `Open` raffle with `>= 1` entrant once `block.timestamp >= endTime + DRAW_GRACE` (`14 days`). No randomness exists yet, so this cannot be used to dodge a known winner.
+  - `abortStuckDraw(id)`: **last-resort exit** for a `Drawing` raffle with `pendingRequestExists(subId) == true` once `block.timestamp >= drawRequestedAt + STUCK_DRAW_AFTER` (`30 days`) — e.g. if the VRF gas lane was removed after request admission. Anyone should call `topUpDraw(id)` well before 30 days if the request is merely underfunded. Credits the prize back to the creator, sets state to `Refunded`, and emits `DrawAborted(id, by)` and `RaffleRefunded(...)`.
+- **Isolated per-raffle VRF subscriptions & standalone `reclaimDrawFee`**: Each `createRaffle` creates its own VRF v2.5 subscription, adds `YellowSlot` as sole consumer, and funds it natively with the snapshotted `drawFee` (`>= MIN_DRAW_FEE = 0.0005 BNB`). Subscription cancellation never runs inside `settle`, `refundEmpty`, `refundUndrawn`, or `abortStuckDraw`; fee recovery happens **only** via standalone permissionless `reclaimDrawFee(id)` once the raffle is `Completed` or `Refunded`, emitting `DrawFeeReclaimed(id, creator, amount, by)`.
+- **Unsupported LINK funding & top-up contributions**: Direct LINK funding of raffle subscriptions is **unsupported** (only native BNB balance deltas are accounted for on cancellation; any LINK sent directly to a subscription is not credited). Native BNB top-ups via `topUpDraw(id)` are non-refundable contributions whose unused remainder is credited to the raffle **creator** upon `reclaimDrawFee(id)`.
+- **Coordinator-admin trust & `receive()` gating**: `receive()` accepts native BNB strictly from the immutable VRF coordinator **and** only while a `YellowSlot`-initiated `cancelSubscription` call (`reclaimDrawFee`) is in progress. Unsolicited coordinator transfers — including a coordinator-admin `ownerCancelSubscription` call — therefore revert and roll back under this coordinator. Remaining coordinator-admin trust: the VRF coordinator owner can still deregister proving keys or alter `s_config()` bounds (mitigated by `VRFLaneUnavailable`, `refundUndrawn`, and `abortStuckDraw`).
+- **Token allowlist & safety**: Only vetted, fixed-balance, non-rebasing BEP-20 tokens (e.g. BSC USDT) should be allowlisted. Both inbound (`_pullExactToken`) and outbound (`_pushExactToken`) ERC-20 transfers enforce exact contract and recipient balance deltas. Delisting a token (`setTokenAllowed(token, false)`) blocks new raffles, new slot drops, and new claims on existing paid drops, but **never** blocks `settle`, `refundEmpty`, `refundUndrawn`, `abortStuckDraw`, `withdraw`, or `withdrawTo`.
+- **Pooled credits & `withdrawTo`**: Credits are pooled per `(account, token)` across raffle prize fallbacks, raffle refunds, reclaimed draw fees, and paid slot-drop proceeds. Per-drop gross proceeds can be reconstructed from `SlotClaimed` events. Credit owners can redeem via `withdraw(token)` or `withdrawTo(token, recipient)` (e.g. for smart wallets that reject direct BNB transfers).
+- **Pause semantics**: The immutable operator can pause `createRaffle`, `enterRaffle`, `createSlotDrop`, and `claimSlot`. Block time continues while paused and deadlines are not extended on unpause, which shortens the practical entry/claim window. `requestDraw`, `rerequestDraw`, `rawFulfillRandomWords`, `settle`, `refundEmpty`, `refundUndrawn`, `abortStuckDraw`, `topUpDraw`, `reclaimDrawFee`, `closeSlotDrop`, `withdraw`, and `withdrawTo` are never blocked by pause.
+- **Indexing & traction definition**: Protocol **traction** is defined by `RaffleEntered` and `SlotClaimed` events (counted by distinct `labelhash`). `RaffleWon` events represent **outcomes**, not separate holder actions.
 
 ## Build & Test
 
@@ -27,15 +46,17 @@ forge build
 forge test -vv
 ```
 
-## Deploy to BSC Testnet (Chain 97)
+## Deploy to BSC Testnet (Chain 97) / Mainnet (Chain 56)
 
 Set the required environment variables (never commit `.env`):
 
 - `BSC_TESTNET_RPC` — BSC Testnet RPC URL
 - `BSCSCAN_API_KEY` — BscScan API key (for verification)
-- `PRIVATE_KEY` — Deployer private key (funded with tBNB)
-- Optional overrides: `REGISTRY_ADDRESS` (deploys `MockAgentRegistry` if unset on chain 97), `VRF_COORDINATOR`, `VRF_KEY_HASH`, `CALLBACK_GAS_LIMIT` (default `200000`, range `100000..2500000`), `REQUEST_CONFIRMATIONS` (default `3`, range `3..200`), `DRAW_FEE` (default `0.005 ether`, min `0.0005 ether`), `OPERATOR_ADDRESS`, `USDT_ADDRESS`
-- Mainnet (chain 56) additionally requires `ALLOW_MAINNET=1`, an explicit `OPERATOR_ADDRESS`, and pins `REGISTRY_ADDRESS` to `0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F` (never deploys the mock).
+- `PRIVATE_KEY` — Deployer private key (funded with tBNB/BNB)
+- `OPERATOR_ADDRESS` (or `OPERATOR`) — **Required on all chains** (explicit non-zero operator address)
+- Optional overrides: `REGISTRY_ADDRESS` (deploys `MockAgentRegistry` if unset on chain 97), `VRF_COORDINATOR`, `VRF_KEY_HASH`, `CALLBACK_GAS_LIMIT` (default `200000`, range `150000..2500000`), `REQUEST_CONFIRMATIONS` (default `3`, range `3..200`), `DRAW_FEE` (default `0.005 ether`, min `0.0005 ether`), `USDT_ADDRESS`
+- Preflight: `Deploy.s.sol` verifies `s_provingKeys(VRF_KEY_HASH).exists == true` and `s_config()` bounds (`minimumRequestConfirmations <= REQUEST_CONFIRMATIONS` and `maxGasLimit >= CALLBACK_GAS_LIMIT`) against the target coordinator before broadcasting.
+- Mainnet (chain 56) additionally requires `ALLOW_MAINNET=1`, pins `REGISTRY_ADDRESS` to `0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F` (never deploys the mock), and restricts any initial `USDT_ADDRESS` to the pinned BSC USDT address `0x55d398326f99059fF775485246999027B3197955`.
 
 ```bash
 forge script script/Deploy.s.sol:Deploy \

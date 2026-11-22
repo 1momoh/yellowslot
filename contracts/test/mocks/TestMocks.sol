@@ -2,7 +2,37 @@
 pragma solidity ^0.8.24;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {VRFCoordinatorV2_5Mock} from "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 import {YellowSlot} from "../../src/YellowSlot.sol";
+
+/// @notice Thin harness around Chainlink's VRFCoordinatorV2_5Mock that exposes `s_provingKeys`
+///         and initializes realistic `s_config` bounds for YellowSlot's pre-request checks.
+contract VRFCoordinatorV2_5MockHarness is VRFCoordinatorV2_5Mock {
+    struct ProvingKey {
+        bool exists;
+        uint64 maxGas;
+    }
+
+    mapping(bytes32 => ProvingKey) public s_provingKeys;
+
+    constructor(
+        uint96 _baseFee,
+        uint96 _gasPrice,
+        int256 _weiPerUnitLink
+    ) VRFCoordinatorV2_5Mock(_baseFee, _gasPrice, _weiPerUnitLink) {
+        s_config.minimumRequestConfirmations = 3;
+        s_config.maxGasLimit = 2_500_000;
+    }
+
+    function setProvingKey(bytes32 keyHash, bool exists, uint64 maxGas) external {
+        s_provingKeys[keyHash] = ProvingKey({exists: exists, maxGas: maxGas});
+    }
+
+    function setMockConfig(uint16 minConfirmations, uint32 maxGasLimit) external {
+        s_config.minimumRequestConfirmations = minConfirmations;
+        s_config.maxGasLimit = maxGasLimit;
+    }
+}
 
 /// @notice Standard 18-decimal ERC-20 mock (e.g. BSC USDT).
 contract MockERC20 is ERC20 {

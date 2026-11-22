@@ -2,12 +2,12 @@
 pragma solidity ^0.8.24;
 
 import {Test, console2} from "forge-std/Test.sol";
-import {VRFCoordinatorV2_5Mock} from "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 import {SubscriptionAPI} from "@chainlink/contracts/src/v0.8/vrf/dev/SubscriptionAPI.sol";
 import {YellowSlot} from "../src/YellowSlot.sol";
 import {IVRFCoordinatorV2Plus} from "../src/interfaces/IVRFCoordinatorV2Plus.sol";
 import {MockAgentRegistry} from "../src/mocks/MockAgentRegistry.sol";
 import {
+    VRFCoordinatorV2_5MockHarness,
     MockERC20,
     FeeOnTransferERC20,
     ToggleOutboundFeeERC20,
@@ -21,7 +21,7 @@ import {
 contract YellowSlotColdGasTest is Test {
     YellowSlot public ys;
     MockAgentRegistry public registry;
-    VRFCoordinatorV2_5Mock public vrfCoordinator;
+    VRFCoordinatorV2_5MockHarness public vrfCoordinator;
 
     address public operator = makeAddr("operator");
     address public creator = makeAddr("creator");
@@ -41,7 +41,8 @@ contract YellowSlotColdGasTest is Test {
 
     function setUp() public {
         registry = new MockAgentRegistry();
-        vrfCoordinator = new VRFCoordinatorV2_5Mock(0.0001 ether, 1 gwei, 0.01 ether);
+        vrfCoordinator = new VRFCoordinatorV2_5MockHarness(0.0001 ether, 1 gwei, 0.01 ether);
+        vrfCoordinator.setProvingKey(KEY_HASH, true, 100 gwei);
 
         ys = new YellowSlot(
             address(registry),
@@ -81,7 +82,9 @@ contract YellowSlotColdGasTest is Test {
 
         console2.log("COLD rawFulfillRandomWords gas used:", gasUsed);
         console2.log("callbackGasLimit:", CALLBACK_GAS_LIMIT);
+        console2.log("MIN_CALLBACK_GAS_LIMIT:", ys.MIN_CALLBACK_GAS_LIMIT());
 
+        assertLe(gasUsed * 2, uint256(ys.MIN_CALLBACK_GAS_LIMIT()), "Cold callback gas * 2 must be <= MIN_CALLBACK_GAS_LIMIT");
         assertLe(gasUsed * 2, uint256(CALLBACK_GAS_LIMIT), "Cold callback gas * 2 must be <= callbackGasLimit");
 
         YellowSlot.Raffle memory r = ys.getRaffle(raffleId);
@@ -94,7 +97,7 @@ contract YellowSlotColdGasTest is Test {
 contract YellowSlotTest is Test {
     YellowSlot public ys;
     MockAgentRegistry public registry;
-    VRFCoordinatorV2_5Mock public vrfCoordinator;
+    VRFCoordinatorV2_5MockHarness public vrfCoordinator;
     MockERC20 public usdt;
     FeeOnTransferERC20 public feeToken;
 
@@ -118,7 +121,8 @@ contract YellowSlotTest is Test {
 
     function setUp() public {
         registry = new MockAgentRegistry();
-        vrfCoordinator = new VRFCoordinatorV2_5Mock(MOCK_BASE_FEE, MOCK_GAS_PRICE, MOCK_WEI_PER_UNIT_LINK);
+        vrfCoordinator = new VRFCoordinatorV2_5MockHarness(MOCK_BASE_FEE, MOCK_GAS_PRICE, MOCK_WEI_PER_UNIT_LINK);
+        vrfCoordinator.setProvingKey(KEY_HASH, true, 100 gwei);
         usdt = new MockERC20("Tether USD", "USDT");
         feeToken = new FeeOnTransferERC20();
 
@@ -185,9 +189,9 @@ contract YellowSlotTest is Test {
         vm.expectRevert(YellowSlot.InvalidVRFConfig.selector);
         new YellowSlot(address(registry), address(vrfCoordinator), bytes32(0), CALLBACK_GAS_LIMIT, 3, operator, DRAW_FEE, empty);
 
-        // callbackGasLimit bounds: < 100_000 or > 2_500_000
+        // callbackGasLimit bounds: < 150_000 or > 2_500_000
         vm.expectRevert(YellowSlot.InvalidVRFConfig.selector);
-        new YellowSlot(address(registry), address(vrfCoordinator), KEY_HASH, 99_999, 3, operator, DRAW_FEE, empty);
+        new YellowSlot(address(registry), address(vrfCoordinator), KEY_HASH, 149_999, 3, operator, DRAW_FEE, empty);
 
         vm.expectRevert(YellowSlot.InvalidVRFConfig.selector);
         new YellowSlot(address(registry), address(vrfCoordinator), KEY_HASH, 2_500_001, 3, operator, DRAW_FEE, empty);
@@ -210,9 +214,9 @@ contract YellowSlotTest is Test {
 
         // Exact boundary values succeed
         YellowSlot minBounds = new YellowSlot(
-            address(registry), address(vrfCoordinator), KEY_HASH, 100_000, 3, operator, 0.0005 ether, empty
+            address(registry), address(vrfCoordinator), KEY_HASH, 150_000, 3, operator, 0.0005 ether, empty
         );
-        assertEq(minBounds.callbackGasLimit(), 100_000);
+        assertEq(minBounds.callbackGasLimit(), 150_000);
         assertEq(minBounds.requestConfirmations(), 3);
         assertEq(minBounds.drawFee(), 0.0005 ether);
 
@@ -261,11 +265,18 @@ contract YellowSlotTest is Test {
         registry.setApprovalForAll(nonHolder, true);
     }
 
-    function test_ReceiveRejectsNonCoordinatorBNB() public {
+    function test_ReceiveRejectsNonCoordinatorAndUnsolicitedCoordinatorBNB() public {
         vm.prank(alice);
         (bool ok, bytes memory ret) = address(ys).call{value: 1 ether}("");
         assertFalse(ok);
         assertEq(bytes4(ret), YellowSlot.OnlyCoordinator.selector);
+
+        // Even the coordinator itself cannot send unsolicited BNB outside reclaimDrawFee
+        vm.deal(address(vrfCoordinator), 1 ether);
+        vm.prank(address(vrfCoordinator));
+        (bool okCoord, bytes memory retCoord) = address(ys).call{value: 0.5 ether}("");
+        assertFalse(okCoord);
+        assertEq(bytes4(retCoord), YellowSlot.UnsolicitedCoordinatorRefund.selector);
     }
 
     // -------------------------------------------------------------------------
@@ -390,7 +401,7 @@ contract YellowSlotTest is Test {
     // -------------------------------------------------------------------------
 
     function test_RaffleGateDuplicateAndCapBoundaries() public {
-        uint64 endTime = uint64(block.timestamp + 1 hours);
+        uint64 endTime = uint64(vm.getBlockTimestamp() + 1 hours);
         vm.prank(creator);
         uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 2, TERMS_HASH);
 
@@ -471,11 +482,11 @@ contract YellowSlotTest is Test {
     }
 
     // -------------------------------------------------------------------------
-    // VRF Lifecycle: Minimal Callback -> Drawn -> Permissionless Settle (Push + Fee Reclaim)
+    // VRF Lifecycle: Minimal Callback -> Drawn -> Permissionless Settle -> Standalone Reclaim
     // -------------------------------------------------------------------------
 
-    function test_RaffleFullLifecycleAutoPushAndUnusedDrawFeeReturned() public {
-        uint64 endTime = uint64(block.timestamp + 1 hours);
+    function test_RaffleFullLifecycleAutoPushAndStandaloneFeeReclaim() public {
+        uint64 endTime = uint64(vm.getBlockTimestamp() + 1 hours);
         uint256 prize = 2 ether;
         vm.prank(creator);
         uint256 id = ys.createRaffle{value: prize + DRAW_FEE}(address(0), prize, endTime, 10, TERMS_HASH);
@@ -493,10 +504,15 @@ contract YellowSlotTest is Test {
         uint256 reqId = ys.requestDraw(id);
         assertEq(ys.requestIdToRaffleId(reqId), id);
         assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Drawing));
+        assertEq(ys.getRaffle(id).drawRequestedAt, uint64(vm.getBlockTimestamp()));
 
         // Cannot settle before Drawn
         vm.expectRevert(YellowSlot.RaffleNotDrawn.selector);
         ys.settle(id);
+
+        // Cannot reclaimDrawFee before Completed/Refunded
+        vm.expectRevert(YellowSlot.RaffleNotFinalized.selector);
+        ys.reclaimDrawFee(id);
 
         // Fulfill via mock coordinator with word = 1 -> 1 % 2 == 1 -> bob
         uint256[] memory words = new uint256[](1);
@@ -520,7 +536,7 @@ contract YellowSlotTest is Test {
         assertGt(subBalBeforeCancel, 0);
         assertLt(subBalBeforeCancel, DRAW_FEE);
 
-        // Anyone (charlie) can settle -> pushes prize directly to bob and credits unused draw fee to creator
+        // Anyone (charlie) can settle -> pushes prize directly to bob, does NOT cancel subscription
         uint256 bobBalBefore = bob.balance;
         vm.expectEmit(true, true, true, true);
         emit YellowSlot.RaffleWon(id, bob, keccak256(bytes("bob")), "bob", address(0), prize, charlie);
@@ -531,12 +547,20 @@ contract YellowSlotTest is Test {
         assertEq(uint8(rDone.state), uint8(YellowSlot.RaffleState.Completed));
         assertEq(rDone.winner, bob);
         assertEq(rDone.winnerLabelhash, keccak256(bytes("bob")));
-        assertTrue(rDone.subCanceled);
+        assertFalse(rDone.subCanceled);
         assertEq(bob.balance, bobBalBefore + prize);
         assertEq(ys.credits(bob, address(0)), 0);
+        assertEq(ys.credits(creator, address(0)), 0);
 
-        // Creator received unused draw fee credit and can withdraw it
+        // Standalone permissionless reclaimDrawFee credits unused BNB to creator and records `by = bob`
+        vm.expectEmit(true, true, true, true);
+        emit YellowSlot.DrawFeeReclaimed(id, creator, uint256(subBalBeforeCancel), bob);
+        vm.prank(bob);
+        ys.reclaimDrawFee(id);
+
+        assertTrue(ys.getRaffle(id).subCanceled);
         assertEq(ys.credits(creator, address(0)), uint256(subBalBeforeCancel));
+
         uint256 creatorBalBefore = creator.balance;
         vm.prank(creator);
         uint256 feeWithdrawn = ys.withdraw(address(0));
@@ -544,9 +568,12 @@ contract YellowSlotTest is Test {
         assertEq(creator.balance, creatorBalBefore + uint256(subBalBeforeCancel));
         assertEq(address(ys).balance, 0);
 
-        // Second settle reverts
+        // Second settle and second reclaim revert
         vm.expectRevert(YellowSlot.RaffleNotDrawn.selector);
         ys.settle(id);
+
+        vm.expectRevert(YellowSlot.SubscriptionAlreadyCanceled.selector);
+        ys.reclaimDrawFee(id);
     }
 
     function test_InvalidCallbacksIgnoredAndUnauthorizedReverts() public {
@@ -579,12 +606,13 @@ contract YellowSlotTest is Test {
     }
 
     // -------------------------------------------------------------------------
-    // YS-02: Insufficient Sub Balance -> topUpDraw -> Fulfill -> Settle
+    // YS-02: Insufficient Sub Balance -> topUpDraw -> Fulfill -> Settle -> Reclaim
     // -------------------------------------------------------------------------
 
     function test_InsufficientSubBalanceThenTopUpDrawThenFulfill() public {
         // Deploy a coordinator whose base fee exceeds MIN_DRAW_FEE
-        VRFCoordinatorV2_5Mock expensiveVrf = new VRFCoordinatorV2_5Mock(0.01 ether, 1 gwei, 0.01 ether);
+        VRFCoordinatorV2_5MockHarness expensiveVrf = new VRFCoordinatorV2_5MockHarness(0.01 ether, 1 gwei, 0.01 ether);
+        expensiveVrf.setProvingKey(KEY_HASH, true, 100 gwei);
         YellowSlot localYs = new YellowSlot(
             address(registry),
             address(expensiveVrf),
@@ -627,6 +655,8 @@ contract YellowSlotTest is Test {
         uint256 aliceBalBefore = alice.balance;
         localYs.settle(id);
         assertEq(alice.balance, aliceBalBefore + 1 ether);
+
+        localYs.reclaimDrawFee(id);
         assertGt(localYs.credits(creator, address(0)), 0);
     }
 
@@ -670,18 +700,20 @@ contract YellowSlotTest is Test {
         assertEq(alice.balance, aliceBalBefore + 1 ether);
         assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Completed));
 
-        // Creator withdraws reclaimed unused draw fees from both raffles -> contract balance == 0
+        // Standalone reclaim for both raffles, then creator withdraws -> contract balance == 0
+        ys.reclaimDrawFee(id1);
+        ys.reclaimDrawFee(id2);
         vm.prank(creator);
         ys.withdraw(address(0));
         assertEq(address(ys).balance, 0);
     }
 
     // -------------------------------------------------------------------------
-    // YS-01: Stale Request Recovery via rerequestDraw (7 days) & Stale Callback Ignored
+    // YS2-02: Authenticated Retry on Billed Callback Failure (No Timed Supersession)
     // -------------------------------------------------------------------------
 
-    function test_RerequestDrawAfterSevenDaysAndStaleCallbackIgnored() public {
-        uint64 endTime = uint64(block.timestamp + 1 hours);
+    function test_BilledCallbackFailureAllowsAuthenticatedRerequestDraw() public {
+        uint64 endTime = uint64(vm.getBlockTimestamp() + 1 hours);
         vm.prank(creator);
         uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
         vm.prank(alice);
@@ -689,22 +721,35 @@ contract YellowSlotTest is Test {
 
         vm.warp(endTime);
         uint256 req1 = ys.requestDraw(id);
+        uint256 subId = ys.getRaffle(id).subId;
 
-        // Before 7 days, rerequestDraw reverts
-        vm.warp(endTime + 7 days - 1);
-        vm.expectRevert(YellowSlot.DrawRequestNotStale.selector);
+        // While request is still pending (even 10 days later), rerequestDraw MUST revert
+        vm.warp(endTime + 10 days);
+        vm.mockCall(
+            address(vrfCoordinator),
+            abi.encodeWithSelector(IVRFCoordinatorV2Plus.pendingRequestExists.selector, subId),
+            abi.encode(true)
+        );
+        vm.expectRevert(YellowSlot.DrawRequestStillPending.selector);
         ys.rerequestDraw(id);
 
-        // At 7 days, anyone (bob) can rerequestDraw
-        vm.warp(endTime + 7 days);
+        // Simulate billed callback failure: coordinator consumed the request so pendingRequestExists == false
+        // while YellowSlot remains in Drawing
+        vm.mockCall(
+            address(vrfCoordinator),
+            abi.encodeWithSelector(IVRFCoordinatorV2Plus.pendingRequestExists.selector, subId),
+            abi.encode(false)
+        );
+
         vm.prank(bob);
         uint256 req2 = ys.rerequestDraw(id);
         assertNotEq(req2, req1);
         assertEq(ys.requestIdToRaffleId(req1), 0);
         assertEq(ys.requestIdToRaffleId(req2), id);
         assertEq(ys.getRaffle(id).vrfRequestId, req2);
+        assertEq(ys.getRaffle(id).drawRequestedAt, uint64(vm.getBlockTimestamp()));
 
-        // Late callback for stale req1 is ignored
+        // Late callback for superseded req1 is ignored
         uint256[] memory staleWords = new uint256[](1);
         staleWords[0] = 777;
         vm.prank(address(vrfCoordinator));
@@ -788,7 +833,9 @@ contract YellowSlotTest is Test {
 
         assertEq(usdt.balanceOf(alice), aliceUsdtBefore + prize);
         assertEq(ys.credits(alice, address(usdt)), 0);
-        // Creator also got unused BNB draw fee credited
+
+        // Standalone reclaim credits unused BNB draw fee to creator
+        ys.reclaimDrawFee(id);
         assertGt(ys.credits(creator, address(0)), 0);
     }
 
@@ -840,10 +887,10 @@ contract YellowSlotTest is Test {
     }
 
     // -------------------------------------------------------------------------
-    // YS-02: Refund Empty Returns Prize + Full Unused Draw Fee & Cancel Failure Recovery
+    // YS2-04: Refund Empty & Standalone Reclaim Draw Fee
     // -------------------------------------------------------------------------
 
-    function test_RefundEmptyRaffleReturnsPrizeAndFullDrawFee() public {
+    function test_RefundEmptyRaffleReturnsPrizeAndStandaloneReclaimReturnsFullDrawFee() public {
         uint64 endTime = uint64(block.timestamp + 1 hours);
         vm.prank(creator);
         uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
@@ -863,11 +910,20 @@ contract YellowSlotTest is Test {
         ys.refundEmpty(id);
 
         assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Refunded));
-        assertTrue(ys.getRaffle(id).subCanceled);
-        assertEq(ys.credits(creator, address(0)), 1 ether + DRAW_FEE);
+        assertFalse(ys.getRaffle(id).subCanceled);
+        assertEq(ys.credits(creator, address(0)), 1 ether);
 
         vm.expectRevert(YellowSlot.RaffleNotOpen.selector);
         ys.refundEmpty(id);
+
+        // Standalone reclaimDrawFee returns full unused draw fee
+        vm.expectEmit(true, true, true, true);
+        emit YellowSlot.DrawFeeReclaimed(id, creator, DRAW_FEE, bob);
+        vm.prank(bob);
+        ys.reclaimDrawFee(id);
+
+        assertTrue(ys.getRaffle(id).subCanceled);
+        assertEq(ys.credits(creator, address(0)), 1 ether + DRAW_FEE);
 
         uint256 balBefore = creator.balance;
         vm.prank(creator);
@@ -875,7 +931,7 @@ contract YellowSlotTest is Test {
         assertEq(creator.balance, balBefore + 1 ether + DRAW_FEE);
     }
 
-    function test_CancelSubscriptionFailureDoesNotBlockSettleAndReclaimDrawFeeWorks() public {
+    function test_ReclaimDrawFeeRevertsOnCoordinatorFailureAndSucceedsLater() public {
         uint64 endTime = uint64(block.timestamp + 1 hours);
         vm.prank(creator);
         uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
@@ -886,7 +942,11 @@ contract YellowSlotTest is Test {
         uint256 reqId = ys.requestDraw(id);
         vrfCoordinator.fulfillRandomWords(reqId, address(ys));
 
-        // Force cancelSubscription to revert during settle
+        ys.settle(id);
+        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Completed));
+        assertFalse(ys.getRaffle(id).subCanceled);
+
+        // Force cancelSubscription to revert during reclaimDrawFee
         uint256 subId = ys.getRaffle(id).subId;
         vm.mockCallRevert(
             address(vrfCoordinator),
@@ -894,14 +954,9 @@ contract YellowSlotTest is Test {
             "CancelFailed"
         );
 
-        vm.expectEmit(true, true, false, false);
-        emit YellowSlot.SubscriptionCancelFailed(id, subId);
-        ys.settle(id);
-
-        // Winner still got paid, raffle is Completed, subCanceled == false
-        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Completed));
+        vm.expectRevert("CancelFailed");
+        ys.reclaimDrawFee(id);
         assertFalse(ys.getRaffle(id).subCanceled);
-        assertEq(ys.credits(creator, address(0)), 0);
 
         // Once coordinator recovers, anyone (bob) can call reclaimDrawFee(id)
         vm.clearMockedCalls();
@@ -1031,7 +1086,7 @@ contract YellowSlotTest is Test {
         vm.expectRevert(YellowSlot.ContractPaused.selector);
         ys.claimSlot(dropId);
 
-        // Draw, fulfill, settle, refund, topUpDraw, closeSlotDrop, and withdraw ALL still work while paused
+        // Draw, fulfill, settle, refund, reclaimDrawFee, topUpDraw, closeSlotDrop, and withdraw ALL still work while paused
         ys.topUpDraw{value: 0.001 ether}(rWithEntrant);
 
         vm.warp(endTime);
@@ -1043,6 +1098,8 @@ contract YellowSlotTest is Test {
         assertEq(alice.balance, aliceBalBefore + 1 ether);
 
         ys.refundEmpty(rEmpty);
+        ys.reclaimDrawFee(rWithEntrant);
+        ys.reclaimDrawFee(rEmpty);
 
         vm.prank(creator);
         ys.closeSlotDrop(dropId);
@@ -1085,7 +1142,7 @@ contract YellowSlotTest is Test {
     }
 
     // -------------------------------------------------------------------------
-    // Slot Drops: Free FCFS, Paid BNB, Paid USDT, Close, Receipts
+    // Slot Drops: Free FCFS, Paid BNB, Paid USDT, Exact Deadline, Close, Receipts
     // -------------------------------------------------------------------------
 
     function test_FreeSlotDropFCFSAndReceiptId() public {
@@ -1167,6 +1224,45 @@ contract YellowSlotTest is Test {
 
         assertEq(creator.balance, creatorBnbBefore + bnbPrice);
         assertEq(usdt.balanceOf(creator), creatorUsdtBefore + usdtPrice);
+    }
+
+    function test_PaidSlotDropClaimAtExactDeadline() public {
+        uint64 endTime = uint64(vm.getBlockTimestamp() + 1 days);
+        uint256 bnbPrice = 0.2 ether;
+        uint256 usdtPrice = 25 ether;
+
+        vm.startPrank(creator);
+        uint256 bnbDrop = ys.createSlotDrop(address(0), bnbPrice, 5, endTime, TERMS_HASH);
+        uint256 usdtDrop = ys.createSlotDrop(address(usdt), usdtPrice, 5, endTime, TERMS_HASH);
+        vm.stopPrank();
+
+        // At endTime - 1, paid claims succeed
+        vm.warp(endTime - 1);
+        assertEq(vm.getBlockTimestamp(), endTime - 1);
+
+        vm.prank(alice);
+        ys.claimSlot{value: bnbPrice}(bnbDrop);
+        assertEq(ys.credits(creator, address(0)), bnbPrice);
+
+        vm.startPrank(alice);
+        usdt.approve(address(ys), usdtPrice);
+        ys.claimSlot(usdtDrop);
+        vm.stopPrank();
+        assertEq(ys.credits(creator, address(usdt)), usdtPrice);
+
+        // At exact endTime, paid claims MUST revert with SlotDropEnded
+        vm.warp(endTime);
+        assertEq(vm.getBlockTimestamp(), endTime);
+
+        vm.prank(bob);
+        vm.expectRevert(YellowSlot.SlotDropEnded.selector);
+        ys.claimSlot{value: bnbPrice}(bnbDrop);
+
+        vm.startPrank(bob);
+        usdt.approve(address(ys), usdtPrice);
+        vm.expectRevert(YellowSlot.SlotDropEnded.selector);
+        ys.claimSlot(usdtDrop);
+        vm.stopPrank();
     }
 
     function test_PaidSlotDropRejectsFeeOnTransfer() public {

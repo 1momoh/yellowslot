@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.24;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -11,8 +11,11 @@ import {IVRFCoordinatorV2Plus} from "./interfaces/IVRFCoordinatorV2Plus.sol";
 /// @title YellowSlot
 /// @notice Fair access for AI agents: Agent ID-gated raffles (Chainlink VRF v2.5) and FCFS slot drops.
 /// @dev Does not inherit VRFConsumerBaseV2Plus so the VRF coordinator remains immutable.
-///      Each raffle owns an isolated VRF v2.5 subscription funded by its creator's snapshotted `drawFee`.
-///      Credits are pooled per `(account, token)` across raffle prize fallbacks, empty-raffle refunds,
+///      Each raffle owns an isolated VRF v2.5 subscription funded in native BNB by its creator's snapshotted
+///      `drawFee`. Direct LINK funding of raffle subscriptions is unsupported (only native BNB deltas are
+///      accounted for on cancellation). Native top-ups via `topUpDraw` are non-refundable contributions whose
+///      unused remainder is credited to the raffle creator upon standalone `reclaimDrawFee(id)`.
+///      Credits are pooled per `(account, token)` across raffle prize fallbacks, raffle refunds,
 ///      reclaimed unused draw fees, and paid slot-drop proceeds. Per-drop gross proceeds are reconstructable
 ///      from `SlotClaimed` logs.
 contract YellowSlot is ReentrancyGuard {
@@ -34,8 +37,8 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Maximum duration from creation to endTime for raffles and slot drops.
     uint64 public constant MAX_DURATION = 30 days;
 
-    /// @notice Minimum allowed VRF callback gas limit.
-    uint32 public constant MIN_CALLBACK_GAS_LIMIT = 100_000;
+    /// @notice Minimum allowed VRF callback gas limit (>= 2x measured cold callback gas).
+    uint32 public constant MIN_CALLBACK_GAS_LIMIT = 150_000;
 
     /// @notice Maximum allowed VRF callback gas limit.
     uint32 public constant MAX_CALLBACK_GAS_LIMIT = 2_500_000;
@@ -49,11 +52,20 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Minimum BNB draw fee per raffle enforced in constructor and setDrawFee.
     uint256 public constant MIN_DRAW_FEE = 0.0005 ether;
 
-    /// @notice Elapsed time in `Drawing` state after which anyone may trigger `rerequestDraw`.
-    uint64 public constant STALE_REQUEST_AFTER = 7 days;
+    /// @notice Grace period after `endTime` before an undrawn entered raffle can be refunded via `refundUndrawn`.
+    uint64 public constant DRAW_GRACE = 14 days;
+
+    /// @notice Elapsed time in `Drawing` with a still-pending VRF request before `abortStuckDraw` becomes callable.
+    uint64 public constant STUCK_DRAW_AFTER = 30 days;
 
     /// @notice Gas stipend forwarded when pushing a native BNB prize in `settle`.
     uint256 public constant NATIVE_PUSH_GAS_LIMIT = 50_000;
+
+    /// @notice Gas stipend forwarded when pushing an ERC-20 prize via self-call in `settle`.
+    uint256 public constant TOKEN_PUSH_GAS_LIMIT = 100_000;
+
+    /// @notice Gas reserved in `settle` so the fallback credit write and event always fit if a push fails.
+    uint256 public constant SETTLE_FALLBACK_GAS_RESERVE = 60_000;
 
     // -------------------------------------------------------------------------
     // Immutables
@@ -130,8 +142,8 @@ contract YellowSlot is ReentrancyGuard {
 
     /// @notice When true, createRaffle, enterRaffle, createSlotDrop, and claimSlot are blocked.
     /// @dev Time continues while paused and deadlines are not extended on unpause, which shortens
-    ///      the practical entry/claim window. Draws, settlement, refunds, top-ups, and withdrawals
-    ///      are never blocked by pause.
+    ///      the practical entry/claim window. Draws, settlement, refunds, aborts, top-ups, reclaims,
+    ///      slot-drop closures, and withdrawals are never blocked by pause.
     bool public paused;
 
     /// @notice Native BNB fee paid by each raffle creator to fund that raffle's isolated VRF subscription.
@@ -140,7 +152,7 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Allowlist of vetted fixed-balance BEP-20 tokens (e.g. BSC USDT) permitted for prizes and paid slots.
     /// @dev Only vetted, non-rebasing, non-fee-on-transfer ERC-20 implementations should be allowlisted.
     ///      Delisting a token blocks new raffles, new slot drops, and new claims on existing paid drops,
-    ///      but never blocks settlement, refunds, or withdrawals.
+    ///      but never blocks settlement, refunds, aborts, or withdrawals.
     mapping(address => bool) public allowedTokens;
 
     /// @notice Next raffle ID to assign (1-indexed).
@@ -149,7 +161,7 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Next slot drop ID to assign (1-indexed).
     uint256 public nextSlotDropId = 1;
 
-    /// @notice Active reverse lookup from VRF requestId to raffle ID (cleared on fulfillment or rerequest).
+    /// @notice Active reverse lookup from VRF requestId to raffle ID (cleared on fulfillment, rerequest, or abort).
     mapping(uint256 => uint256) public requestIdToRaffleId;
 
     mapping(uint256 => Raffle) internal _raffles;
@@ -160,12 +172,17 @@ contract YellowSlot is ReentrancyGuard {
     mapping(uint256 => mapping(bytes32 => bool)) internal _slotClaimed;
 
     /// @notice Pooled pull-payment credits per `(account, token)`. `token == address(0)` represents native BNB.
-    /// @dev Credits aggregate across a creator's slot drops, empty-raffle refunds, reclaimed draw fees,
+    /// @dev Credits aggregate across a creator's slot drops, raffle refunds, reclaimed draw fees,
     ///      and any fallback raffle prize credits.
     mapping(address => mapping(address => uint256)) internal _credits;
 
     /// @notice Cached handle string per labelhash so settlement can emit handle without extra registry calls.
     mapping(bytes32 => string) internal _handleByLabelhash;
+
+    /// @dev Storage gate allowing `receive()` to accept native BNB ONLY while a YellowSlot-initiated
+    ///      `cancelSubscription` call is in progress, causing unsolicited coordinator transfers
+    ///      (e.g. `ownerCancelSubscription`) to revert and roll back.
+    bool internal _cancelingSub;
 
     // -------------------------------------------------------------------------
     // Events
@@ -225,6 +242,11 @@ contract YellowSlot is ReentrancyGuard {
         address indexed by
     );
 
+    event DrawAborted(
+        uint256 indexed id,
+        address indexed by
+    );
+
     event DrawToppedUp(
         uint256 indexed id,
         uint256 indexed subId,
@@ -234,14 +256,9 @@ contract YellowSlot is ReentrancyGuard {
 
     event DrawFeeReclaimed(
         uint256 indexed id,
-        uint256 indexed subId,
         address indexed creator,
-        uint256 amount
-    );
-
-    event SubscriptionCancelFailed(
-        uint256 indexed id,
-        uint256 indexed subId
+        uint256 amount,
+        address indexed by
     );
 
     event SlotDropCreated(
@@ -290,9 +307,11 @@ contract YellowSlot is ReentrancyGuard {
     error ZeroAddress();
     error InvalidRecipient();
     error InvalidVRFConfig();
+    error VRFLaneUnavailable();
     error DrawFeeTooLow();
     error OnlyOperator();
     error OnlyCoordinator();
+    error UnsolicitedCoordinatorRefund();
     error OnlyCreator();
     error OnlySelf();
     error ContractPaused();
@@ -314,7 +333,10 @@ contract YellowSlot is ReentrancyGuard {
     error RaffleNotDrawn();
     error RaffleNotActive();
     error RaffleNotFinalized();
-    error DrawRequestNotStale();
+    error DrawRequestStillPending();
+    error NoPendingDrawRequest();
+    error DrawGraceNotElapsed();
+    error DrawNotStuck();
     error SubscriptionAlreadyCanceled();
     error RaffleEnded();
     error RaffleNotEnded();
@@ -327,6 +349,7 @@ contract YellowSlot is ReentrancyGuard {
     error SlotDropSoldOut();
     error NothingToWithdraw();
     error NativeTransferFailed();
+    error InsufficientGas();
 
     // -------------------------------------------------------------------------
     // Modifiers
@@ -350,7 +373,7 @@ contract YellowSlot is ReentrancyGuard {
     /// @param _registry Address of the Agent ID HandleRegistry.
     /// @param _vrfCoordinator Address of the Chainlink VRF v2.5 coordinator.
     /// @param _vrfKeyHash VRF gas-lane key hash.
-    /// @param _callbackGasLimit Gas limit for rawFulfillRandomWords (100_000..2_500_000).
+    /// @param _callbackGasLimit Gas limit for rawFulfillRandomWords (150_000..2_500_000).
     /// @param _requestConfirmations Minimum block confirmations for VRF requests (3..200).
     /// @param _operator Immutable operator address.
     /// @param _initialDrawFee Initial BNB draw fee per raffle (>= MIN_DRAW_FEE).
@@ -397,9 +420,12 @@ contract YellowSlot is ReentrancyGuard {
         }
     }
 
-    /// @notice Accepts native BNB strictly from the immutable VRF coordinator (subscription cancellation refunds).
+    /// @notice Accepts native BNB strictly from the immutable VRF coordinator during an active
+    ///         YellowSlot-initiated subscription cancellation (`reclaimDrawFee`).
+    /// @dev Rejects unsolicited coordinator transfers (such as `ownerCancelSubscription`) so they revert.
     receive() external payable {
         if (msg.sender != address(vrfCoordinator)) revert OnlyCoordinator();
+        if (!_cancelingSub) revert UnsolicitedCoordinatorRefund();
     }
 
     // -------------------------------------------------------------------------
@@ -409,7 +435,7 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Pause or unpause creation, raffle entry, and slot claims.
     /// @dev Time continues while paused and deadlines are not extended on unpause.
     ///      Never blocks requestDraw, rerequestDraw, rawFulfillRandomWords, settle, refundEmpty,
-    ///      topUpDraw, reclaimDrawFee, closeSlotDrop, withdraw, or withdrawTo.
+    ///      refundUndrawn, abortStuckDraw, topUpDraw, reclaimDrawFee, closeSlotDrop, withdraw, or withdrawTo.
     /// @param _paused New paused state.
     function setPaused(bool _paused) external onlyOperator {
         paused = _paused;
@@ -419,7 +445,7 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Allow or disallow a vetted fixed-balance BEP-20 token (e.g. USDT) for prizes and paid slots.
     /// @dev Only vetted, non-rebasing, non-fee-on-transfer ERC-20 implementations should be allowlisted.
     ///      Delisting blocks new raffles, new slot drops, and new paid claims on existing drops,
-    ///      but never blocks settlement, refunds, or withdrawals.
+    ///      but never blocks settlement, refunds, aborts, or withdrawals.
     /// @param token ERC-20 token address (must not be address(0)).
     /// @param allowed Whether the token is permitted.
     function setTokenAllowed(address token, bool allowed) external onlyOperator {
@@ -445,8 +471,8 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Create a new Agent ID-gated raffle, escrow its prize, and fund an isolated VRF v2.5 subscription.
     /// @dev For BNB prizes, msg.value must equal prizeAmount + drawFee.
     ///      For allowlisted ERC-20 prizes, msg.value must equal drawFee and exact tokens are pulled.
-    ///      Unused VRF draw fee is returned to the creator's BNB credit when the subscription is canceled
-    ///      after settlement or empty refund.
+    ///      Unused VRF draw fee is recovered to the creator's BNB credit via standalone `reclaimDrawFee(id)`
+    ///      after the raffle reaches `Completed` or `Refunded`. Direct LINK funding is unsupported.
     /// @param prizeToken Prize token address, or address(0) for native BNB.
     /// @param prizeAmount Prize amount (must be > 0).
     /// @param endTime Unix timestamp when entry closes (must be in the future and <= now + MAX_DURATION).
@@ -522,7 +548,9 @@ contract YellowSlot is ReentrancyGuard {
     }
 
     /// @notice Trigger Chainlink VRF v2.5 randomness request for an ended raffle with >= 1 entrant.
-    /// @dev Permissionless and never blocked by pause. Uses the raffle's isolated VRF subscription.
+    /// @dev Permissionless and never blocked by pause. First verifies the coordinator proving key and config bounds;
+    ///      if unavailable, reverts with `VRFLaneUnavailable` and leaves the raffle `Open` (eligible for `refundUndrawn`
+    ///      after `DRAW_GRACE`).
     /// @param id Raffle ID.
     /// @return requestId VRF request ID returned by the coordinator.
     function requestDraw(uint256 id) external nonReentrant returns (uint256 requestId) {
@@ -530,6 +558,8 @@ contract YellowSlot is ReentrancyGuard {
         if (r.state != RaffleState.Open) revert RaffleNotOpen();
         if (block.timestamp < r.endTime) revert RaffleNotEnded();
         if (_raffleEntrants[id].length == 0) revert NoEntrants();
+
+        _requireVRFLaneAvailable();
 
         r.state = RaffleState.Drawing;
         r.drawRequestedAt = uint64(block.timestamp);
@@ -553,18 +583,21 @@ contract YellowSlot is ReentrancyGuard {
         emit DrawRequested(id, requestId, msg.sender);
     }
 
-    /// @notice Re-request Chainlink VRF randomness if a raffle has been stuck in `Drawing` for >= STALE_REQUEST_AFTER (7 days).
-    /// @dev Permissionless and never blocked by pause. Overwrites `vrfRequestId` and clears the old reverse mapping
-    ///      so any late callback from the superseded request is ignored.
-    ///      Trade-off: recovers prizes that would otherwise be permanently stranded by a billed callback failure or
-    ///      unserviceable oracle request, at the cost of requiring another VRF request fee (via `topUpDraw` if the
-    ///      raffle's subscription balance is insufficient) and discarding a delayed fulfillment of the old request.
+    /// @notice Authenticated retry for a `Drawing` raffle whose prior VRF request was consumed by the coordinator
+    ///         without fulfilling YellowSlot (e.g. a billed callback failure).
+    /// @dev Permissionless and never blocked by pause. Allowed ONLY when `pendingRequestExists(subId) == false`.
+    ///      Because each raffle owns an isolated subscription with YellowSlot as sole consumer, the absence of a
+    ///      pending request while in `Drawing` proves the original randomness can never be delivered, so valid
+    ///      randomness is never discarded. If a request is still pending (e.g. insufficient balance), the only
+    ///      remedy is `topUpDraw(id)` (or `abortStuckDraw(id)` after `STUCK_DRAW_AFTER`).
     /// @param id Raffle ID.
     /// @return requestId New VRF request ID returned by the coordinator.
     function rerequestDraw(uint256 id) external nonReentrant returns (uint256 requestId) {
         Raffle storage r = _raffles[id];
         if (r.state != RaffleState.Drawing) revert RaffleNotDrawing();
-        if (block.timestamp < uint256(r.drawRequestedAt) + STALE_REQUEST_AFTER) revert DrawRequestNotStale();
+        if (vrfCoordinator.pendingRequestExists(r.subId)) revert DrawRequestStillPending();
+
+        _requireVRFLaneAvailable();
 
         delete requestIdToRaffleId[r.vrfRequestId];
         r.drawRequestedAt = uint64(block.timestamp);
@@ -610,11 +643,12 @@ contract YellowSlot is ReentrancyGuard {
         emit RandomnessFulfilled(id, requestId);
     }
 
-    /// @notice Permissionlessly settle a `Drawn` raffle: compute winner, push prize (crediting on push failure),
-    ///         and cancel the raffle's VRF subscription to credit unused BNB back to the creator.
-    /// @dev Never blocked by pause or token delisting.
-    ///      Native BNB is pushed with a 50,000 gas stipend; ERC-20 is pushed via an atomic exact-delta transfer.
-    ///      If pushing fails for any reason, the prize is credited to the winner's pull balance instead.
+    /// @notice Permissionlessly settle a `Drawn` raffle: compute winner and push prize (crediting on push failure).
+    /// @dev Never blocked by pause or token delisting. Does not cancel the VRF subscription; unused BNB draw fees
+    ///      are recovered separately via `reclaimDrawFee(id)`.
+    ///      Native BNB is pushed with a zero-output assembly CALL (50,000 gas, discarding returndata); ERC-20 is pushed
+    ///      via a gas-bounded atomic exact-delta self-call (100,000 gas) with `SETTLE_FALLBACK_GAS_RESERVE` reserved so
+    ///      the fallback credit write always fits.
     /// @param id Raffle ID.
     function settle(uint256 id) external nonReentrant {
         Raffle storage r = _raffles[id];
@@ -641,23 +675,28 @@ contract YellowSlot is ReentrancyGuard {
         );
 
         if (prizeToken == NATIVE_TOKEN) {
-            (bool ok,) = payable(winnerEntrant.agent).call{value: prizeAmount, gas: NATIVE_PUSH_GAS_LIMIT}("");
+            if (gasleft() < NATIVE_PUSH_GAS_LIMIT + SETTLE_FALLBACK_GAS_RESERVE) revert InsufficientGas();
+            bool ok;
+            address recipient = winnerEntrant.agent;
+            assembly {
+                ok := call(NATIVE_PUSH_GAS_LIMIT, recipient, prizeAmount, 0, 0, 0, 0)
+            }
             if (!ok) {
-                _credits[winnerEntrant.agent][NATIVE_TOKEN] += prizeAmount;
-                emit PrizeCredited(id, winnerEntrant.agent, NATIVE_TOKEN, prizeAmount);
+                _credits[recipient][NATIVE_TOKEN] += prizeAmount;
+                emit PrizeCredited(id, recipient, NATIVE_TOKEN, prizeAmount);
             }
         } else {
-            try this._tryPushExactToken(prizeToken, winnerEntrant.agent, prizeAmount) {} catch {
+            if (gasleft() < TOKEN_PUSH_GAS_LIMIT + SETTLE_FALLBACK_GAS_RESERVE) revert InsufficientGas();
+            try this._tryPushExactToken{gas: TOKEN_PUSH_GAS_LIMIT}(prizeToken, winnerEntrant.agent, prizeAmount) {} catch {
                 _credits[winnerEntrant.agent][prizeToken] += prizeAmount;
                 emit PrizeCredited(id, winnerEntrant.agent, prizeToken, prizeAmount);
             }
         }
-
-        _cancelRaffleSubscription(id, r);
     }
 
-    /// @notice Refund an ended raffle that received zero entrants by crediting the creator and canceling its VRF sub.
-    /// @dev Permissionless and never blocked by pause or token delisting.
+    /// @notice Refund an ended raffle that received zero entrants by crediting the creator.
+    /// @dev Permissionless and never blocked by pause or token delisting. Unused draw fee is recovered separately
+    ///      via `reclaimDrawFee(id)`.
     /// @param id Raffle ID.
     function refundEmpty(uint256 id) external nonReentrant {
         Raffle storage r = _raffles[id];
@@ -669,12 +708,51 @@ contract YellowSlot is ReentrancyGuard {
         _credits[r.creator][r.prizeToken] += r.prizeAmount;
 
         emit RaffleRefunded(id, r.creator, r.prizeToken, r.prizeAmount, msg.sender);
+    }
 
-        _cancelRaffleSubscription(id, r);
+    /// @notice Refund an entered raffle that remained `Open` for at least `DRAW_GRACE` (14 days) after `endTime`.
+    /// @dev Permissionless and never blocked by pause or token delisting. Provides a strand-protection exit if VRF
+    ///      draws are impossible (e.g. gas lane removed or coordinator config incompatible). Because no randomness
+    ///      exists yet, this cannot be used to dodge a known winner. Unused draw fee is recovered separately via
+    ///      `reclaimDrawFee(id)`.
+    /// @param id Raffle ID.
+    function refundUndrawn(uint256 id) external nonReentrant {
+        Raffle storage r = _raffles[id];
+        if (r.state != RaffleState.Open) revert RaffleNotOpen();
+        if (_raffleEntrants[id].length == 0) revert NoEntrants();
+        if (block.timestamp < uint256(r.endTime) + DRAW_GRACE) revert DrawGraceNotElapsed();
+
+        r.state = RaffleState.Refunded;
+        _credits[r.creator][r.prizeToken] += r.prizeAmount;
+
+        emit RaffleRefunded(id, r.creator, r.prizeToken, r.prizeAmount, msg.sender);
+    }
+
+    /// @notice Last-resort exit for a `Drawing` raffle whose VRF request has remained pending for at least
+    ///         `STUCK_DRAW_AFTER` (30 days) — e.g. if the VRF lane was removed after the request was admitted.
+    /// @dev Permissionless and never blocked by pause or token delisting. Anyone should call `topUpDraw(id)` well
+    ///      before 30 days if the request is merely underfunded. Credits the prize back to the creator and transitions
+    ///      the raffle to `Refunded`. If the pending request ever clears later, unused native BNB can be recovered via
+    ///      `reclaimDrawFee(id)`.
+    /// @param id Raffle ID.
+    function abortStuckDraw(uint256 id) external nonReentrant {
+        Raffle storage r = _raffles[id];
+        if (r.state != RaffleState.Drawing) revert RaffleNotDrawing();
+        if (!vrfCoordinator.pendingRequestExists(r.subId)) revert NoPendingDrawRequest();
+        if (block.timestamp < uint256(r.drawRequestedAt) + STUCK_DRAW_AFTER) revert DrawNotStuck();
+
+        delete requestIdToRaffleId[r.vrfRequestId];
+        r.state = RaffleState.Refunded;
+        _credits[r.creator][r.prizeToken] += r.prizeAmount;
+
+        emit DrawAborted(id, msg.sender);
+        emit RaffleRefunded(id, r.creator, r.prizeToken, r.prizeAmount, msg.sender);
     }
 
     /// @notice Top up a raffle's isolated VRF v2.5 subscription with native BNB.
-    /// @dev Permissionless and never blocked by pause. Only valid while the raffle is Open or Drawing.
+    /// @dev Permissionless and never blocked by pause. Only valid while the raffle is `Open` or `Drawing`.
+    ///      Native top-ups are non-refundable contributions whose unused remainder is credited to the raffle creator
+    ///      upon `reclaimDrawFee(id)`. Direct LINK funding of raffle subscriptions is unsupported.
     /// @param id Raffle ID.
     function topUpDraw(uint256 id) external payable nonReentrant {
         if (msg.value == 0) revert InvalidAmount();
@@ -685,15 +763,27 @@ contract YellowSlot is ReentrancyGuard {
         emit DrawToppedUp(id, r.subId, msg.sender, msg.value);
     }
 
-    /// @notice Retry canceling a finalized raffle's VRF subscription if cancellation failed during settle/refundEmpty.
-    /// @dev Permissionless and never blocked by pause. Credits any recovered BNB to the raffle creator.
+    /// @notice Cancel a finalized (`Completed` or `Refunded`) raffle's VRF subscription and credit any unused native
+    ///         BNB to the raffle creator.
+    /// @dev Standalone and permissionless; never blocked by pause. Sets `_cancelingSub` around the coordinator call so
+    ///      `receive()` accepts the refund. Direct LINK balances on the subscription are unsupported and not credited.
     /// @param id Raffle ID.
     function reclaimDrawFee(uint256 id) external nonReentrant {
         Raffle storage r = _raffles[id];
         if (r.state != RaffleState.Completed && r.state != RaffleState.Refunded) revert RaffleNotFinalized();
         if (r.subCanceled) revert SubscriptionAlreadyCanceled();
 
-        _cancelRaffleSubscription(id, r);
+        uint256 balBefore = address(this).balance;
+        _cancelingSub = true;
+        vrfCoordinator.cancelSubscription(r.subId, address(this));
+        _cancelingSub = false;
+
+        r.subCanceled = true;
+        uint256 recovered = address(this).balance - balBefore;
+        if (recovered > 0) {
+            _credits[r.creator][NATIVE_TOKEN] += recovered;
+        }
+        emit DrawFeeReclaimed(id, r.creator, recovered, msg.sender);
     }
 
     // -------------------------------------------------------------------------
@@ -880,6 +970,14 @@ contract YellowSlot is ReentrancyGuard {
     // Internal Helpers
     // -------------------------------------------------------------------------
 
+    function _requireVRFLaneAvailable() internal view {
+        (bool exists,) = vrfCoordinator.s_provingKeys(vrfKeyHash);
+        (uint16 minConfirmations, uint32 maxGasLimit,,,,,,,) = vrfCoordinator.s_config();
+        if (!exists || minConfirmations > requestConfirmations || maxGasLimit < callbackGasLimit) {
+            revert VRFLaneUnavailable();
+        }
+    }
+
     function _withdraw(address account, address token, address recipient) internal returns (uint256 amount) {
         if (recipient == address(this)) revert InvalidRecipient();
 
@@ -896,21 +994,6 @@ contract YellowSlot is ReentrancyGuard {
         }
 
         emit Withdrawn(account, recipient, token, amount);
-    }
-
-    function _cancelRaffleSubscription(uint256 id, Raffle storage r) internal {
-        if (r.subCanceled) return;
-        uint256 balBefore = address(this).balance;
-        try vrfCoordinator.cancelSubscription(r.subId, address(this)) {
-            r.subCanceled = true;
-            uint256 recovered = address(this).balance - balBefore;
-            if (recovered > 0) {
-                _credits[r.creator][NATIVE_TOKEN] += recovered;
-            }
-            emit DrawFeeReclaimed(id, r.subId, r.creator, recovered);
-        } catch {
-            emit SubscriptionCancelFailed(id, r.subId);
-        }
     }
 
     function _requireAgentId(address account) internal view returns (string memory handle, bytes32 labelhash) {
