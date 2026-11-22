@@ -1,0 +1,1 @@
+{"chainId":"97","description":"YellowSlot testnet E2E raffle #1","endTime":"1795369808","maxEntrants":"100","prizeAmount":"2000000000000000","prizeToken":"0x0000000000000000000000000000000000000000","schema":"ys-terms/1","winnerMethod":"chainlink-vrf-v2.5"}

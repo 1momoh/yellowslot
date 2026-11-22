@@ -1,0 +1,131 @@
+import { createWalletClient, custom, type Address, type WalletClient } from "viem";
+import { bsc, bscTestnet } from "viem/chains";
+import { ACTIVE_CHAIN } from "./config";
+
+// TODO: Add WalletConnect support once a WalletConnect Cloud projectId is configured.
+
+export interface Eip1193Provider {
+  request: (args: { method: string; params?: unknown[] | Record<string, unknown> }) => Promise<unknown>;
+  on?: (event: string, listener: (...args: unknown[]) => void) => void;
+  removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
+}
+
+export interface DiscoveredWallet {
+  id: string;
+  name: string;
+  icon?: string;
+  provider: Eip1193Provider;
+}
+
+interface Eip6963ProviderDetail {
+  info: {
+    uuid: string;
+    name: string;
+    icon: string;
+    rdns: string;
+  };
+  provider: Eip1193Provider;
+}
+
+declare global {
+  interface Window {
+    ethereum?: Eip1193Provider;
+  }
+}
+
+export function discoverWallets(onUpdate: (wallets: DiscoveredWallet[]) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+
+  const map = new Map<string, DiscoveredWallet>();
+
+  const emit = () => {
+    const list = Array.from(map.values());
+    if (list.length === 0 && window.ethereum) {
+      list.push({
+        id: "injected-default",
+        name: "Browser wallet",
+        provider: window.ethereum,
+      });
+    }
+    onUpdate(list);
+  };
+
+  const handler = (event: Event) => {
+    const customEvent = event as CustomEvent<Eip6963ProviderDetail>;
+    const detail = customEvent.detail;
+    if (!detail?.provider || !detail?.info?.uuid) return;
+    map.set(detail.info.uuid, {
+      id: detail.info.uuid,
+      name: detail.info.name,
+      icon: detail.info.icon,
+      provider: detail.provider,
+    });
+    emit();
+  };
+
+  window.addEventListener("eip6963:announceProvider", handler);
+  window.dispatchEvent(new Event("eip6963:requestProvider"));
+
+  // Emit fallback injected wallet if no EIP-6963 announcements arrive immediately
+  const timer = window.setTimeout(emit, 120);
+
+  return () => {
+    window.clearTimeout(timer);
+    window.removeEventListener("eip6963:announceProvider", handler);
+  };
+}
+
+export async function connectProvider(provider: Eip1193Provider): Promise<{
+  account: Address;
+  chainId: number;
+}> {
+  const accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
+  if (!accounts || accounts.length === 0) {
+    throw new Error("No wallet account returned.");
+  }
+  const chainIdHex = (await provider.request({ method: "eth_chainId" })) as string;
+  return {
+    account: accounts[0] as Address,
+    chainId: parseInt(chainIdHex, 16),
+  };
+}
+
+export async function switchToActiveChain(provider: Eip1193Provider): Promise<void> {
+  try {
+    await provider.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: ACTIVE_CHAIN.chainIdHex }],
+    });
+  } catch (err: unknown) {
+    const code = (err as { code?: number })?.code;
+    if (code === 4902) {
+      await provider.request({
+        method: "wallet_addEthereumChain",
+        params: [
+          {
+            chainId: ACTIVE_CHAIN.chainIdHex,
+            chainName: ACTIVE_CHAIN.name,
+            nativeCurrency: {
+              name: ACTIVE_CHAIN.nativeSymbol,
+              symbol: ACTIVE_CHAIN.nativeSymbol,
+              decimals: ACTIVE_CHAIN.nativeDecimals,
+            },
+            rpcUrls: [...ACTIVE_CHAIN.rpcUrls],
+            blockExplorerUrls: [ACTIVE_CHAIN.explorerUrl],
+          },
+        ],
+      });
+    } else {
+      throw err;
+    }
+  }
+}
+
+export function makeWalletClient(provider: Eip1193Provider, account: Address): WalletClient {
+  const viemChain = ACTIVE_CHAIN.chainId === 56 ? bsc : bscTestnet;
+  return createWalletClient({
+    account,
+    chain: viemChain,
+    transport: custom(provider),
+  });
+}

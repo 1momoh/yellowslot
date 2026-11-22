@@ -7,3 +7,8 @@ node_modules/
 contracts/out/
 contracts/cache/
 *.log
+web/node_modules/
+web/out/
+web/.next/
+web/.wrangler/
+web/tsconfig.tsbuildinfo
