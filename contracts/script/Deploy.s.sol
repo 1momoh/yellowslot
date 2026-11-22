@@ -26,7 +26,7 @@ contract Deploy is Script {
 
     uint256 internal constant DEFAULT_CALLBACK_GAS_LIMIT = 200_000;
     uint256 internal constant DEFAULT_REQUEST_CONFIRMATIONS = 3;
-    uint256 internal constant DEFAULT_DRAW_FEE = 0.005 ether;
+    uint256 internal constant DEFAULT_DRAW_FEE = 0.002 ether;
 
     struct DeployConfig {
         bool isMainnet;

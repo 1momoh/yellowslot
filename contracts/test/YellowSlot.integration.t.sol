@@ -336,4 +336,39 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
         ys.withdraw(address(0));
         assertEq(creator.balance, creatorBefore + 2 ether);
     }
+
+    function test_RealVRF_FundingGuardEstimateAndTopUp() public {
+        uint64 endTime = uint64(block.timestamp + 1 hours);
+        vm.prank(creator);
+        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        vm.prank(alice);
+        ys.enterRaffle(id);
+
+        // Live realVrf s_config: gasAfterPaymentCalculation=37_185, flatFeeNativePPM=500 (0.0005 ether), nativePremium=10%
+        uint256 expected50Gwei = (((uint256(CALLBACK_GAS_LIMIT) + 37_185) * 50 gwei) * 110) / 100 + 0.0005 ether;
+        assertEq(ys.estimateDrawCost(50 gwei), expected50Gwei);
+
+        vm.warp(endTime);
+        vm.txGasPrice(50 gwei);
+
+        (uint256 required, uint256 available) = ys.drawFundingStatus(id);
+        assertEq(required, 2 * expected50Gwei);
+        assertEq(available, DRAW_FEE);
+        assertGt(required, available);
+
+        // Underfunded requestDraw reverts and keeps raffle Open
+        vm.expectRevert(abi.encodeWithSelector(YellowSlot.InsufficientDrawBalance.selector, required, available));
+        ys.requestDraw(id);
+        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Open));
+        assertFalse(realVrf.pendingRequestExists(ys.getRaffle(id).subId));
+
+        // Top up exact deficit -> requestDraw succeeds on the real coordinator
+        vm.prank(bob);
+        ys.topUpDraw{value: required - available}(id);
+
+        uint256 reqId = ys.requestDraw(id);
+        assertGt(reqId, 0);
+        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Drawing));
+        assertTrue(realVrf.pendingRequestExists(ys.getRaffle(id).subId));
+    }
 }

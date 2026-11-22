@@ -55,7 +55,7 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Grace period after `endTime` before an undrawn entered raffle can be refunded via `refundUndrawn`.
     uint64 public constant DRAW_GRACE = 14 days;
 
-    /// @notice Elapsed time in `Drawing` with a still-pending VRF request before `abortStuckDraw` becomes callable.
+    /// @notice Elapsed time in `Drawing` before `abortStuckDraw` becomes callable.
     uint64 public constant STUCK_DRAW_AFTER = 30 days;
 
     /// @notice Gas stipend forwarded when pushing a native BNB prize in `settle`.
@@ -334,7 +334,7 @@ contract YellowSlot is ReentrancyGuard {
     error RaffleNotActive();
     error RaffleNotFinalized();
     error DrawRequestStillPending();
-    error NoPendingDrawRequest();
+    error InsufficientDrawBalance(uint256 required, uint256 available);
     error DrawGraceNotElapsed();
     error DrawNotStuck();
     error SubscriptionAlreadyCanceled();
@@ -548,9 +548,10 @@ contract YellowSlot is ReentrancyGuard {
     }
 
     /// @notice Trigger Chainlink VRF v2.5 randomness request for an ended raffle with >= 1 entrant.
-    /// @dev Permissionless and never blocked by pause. First verifies the coordinator proving key and config bounds;
-    ///      if unavailable, reverts with `VRFLaneUnavailable` and leaves the raffle `Open` (eligible for `refundUndrawn`
-    ///      after `DRAW_GRACE`).
+    /// @dev Permissionless and never blocked by pause. Verifies the coordinator proving key, config bounds,
+    ///      and that the raffle's VRF subscription holds at least `max(drawFeePaid, 2 * estimateDrawCost(tx.gasprice))`.
+    ///      If unavailable or underfunded, reverts and leaves the raffle `Open` (eligible for `topUpDraw` or
+    ///      `refundUndrawn` after `DRAW_GRACE`).
     /// @param id Raffle ID.
     /// @return requestId VRF request ID returned by the coordinator.
     function requestDraw(uint256 id) external nonReentrant returns (uint256 requestId) {
@@ -560,6 +561,7 @@ contract YellowSlot is ReentrancyGuard {
         if (_raffleEntrants[id].length == 0) revert NoEntrants();
 
         _requireVRFLaneAvailable();
+        _requireSufficientDrawFunding(r);
 
         r.state = RaffleState.Drawing;
         r.drawRequestedAt = uint64(block.timestamp);
@@ -585,7 +587,8 @@ contract YellowSlot is ReentrancyGuard {
 
     /// @notice Authenticated retry for a `Drawing` raffle whose prior VRF request was consumed by the coordinator
     ///         without fulfilling YellowSlot (e.g. a billed callback failure).
-    /// @dev Permissionless and never blocked by pause. Allowed ONLY when `pendingRequestExists(subId) == false`.
+    /// @dev Permissionless and never blocked by pause. Allowed ONLY when `pendingRequestExists(subId) == false`,
+    ///      the VRF lane is available, and subscription native balance is `>= max(drawFeePaid, 2 * estimateDrawCost(tx.gasprice))`.
     ///      Because each raffle owns an isolated subscription with YellowSlot as sole consumer, the absence of a
     ///      pending request while in `Drawing` proves the original randomness can never be delivered, so valid
     ///      randomness is never discarded. If a request is still pending (e.g. insufficient balance), the only
@@ -598,6 +601,7 @@ contract YellowSlot is ReentrancyGuard {
         if (vrfCoordinator.pendingRequestExists(r.subId)) revert DrawRequestStillPending();
 
         _requireVRFLaneAvailable();
+        _requireSufficientDrawFunding(r);
 
         delete requestIdToRaffleId[r.vrfRequestId];
         r.drawRequestedAt = uint64(block.timestamp);
@@ -728,17 +732,18 @@ contract YellowSlot is ReentrancyGuard {
         emit RaffleRefunded(id, r.creator, r.prizeToken, r.prizeAmount, msg.sender);
     }
 
-    /// @notice Last-resort exit for a `Drawing` raffle whose VRF request has remained pending for at least
-    ///         `STUCK_DRAW_AFTER` (30 days) — e.g. if the VRF lane was removed after the request was admitted.
+    /// @notice Last-resort exit for a `Drawing` raffle that has remained unfulfilled for at least
+    ///         `STUCK_DRAW_AFTER` (30 days) — whether a VRF request is still pending (e.g. lane removed after
+    ///         admission) or was consumed by a failed callback with incompatible coordinator settings.
     /// @dev Permissionless and never blocked by pause or token delisting. Anyone should call `topUpDraw(id)` well
-    ///      before 30 days if the request is merely underfunded. Credits the prize back to the creator and transitions
-    ///      the raffle to `Refunded`. If the pending request ever clears later, unused native BNB can be recovered via
-    ///      `reclaimDrawFee(id)`.
+    ///      before 30 days if a pending request is merely underfunded. When no request is pending, `rerequestDraw(id)`
+    ///      also remains available and whichever lands first wins. Credits the prize back to the creator and
+    ///      transitions the raffle to `Refunded`. Unused native BNB can be recovered via `reclaimDrawFee(id)` once no
+    ///      pending request exists on the coordinator.
     /// @param id Raffle ID.
     function abortStuckDraw(uint256 id) external nonReentrant {
         Raffle storage r = _raffles[id];
         if (r.state != RaffleState.Drawing) revert RaffleNotDrawing();
-        if (!vrfCoordinator.pendingRequestExists(r.subId)) revert NoPendingDrawRequest();
         if (block.timestamp < uint256(r.drawRequestedAt) + STUCK_DRAW_AFTER) revert DrawNotStuck();
 
         delete requestIdToRaffleId[r.vrfRequestId];
@@ -966,9 +971,57 @@ contract YellowSlot is ReentrancyGuard {
         return keccak256(abi.encode(block.chainid, address(this), id, labelhash));
     }
 
+    /// @notice Estimates a single VRF native-payment fulfillment cost at `gasPrice` using live coordinator billing params.
+    /// @param gasPrice Gas price in wei (e.g. `tx.gasprice` or a frontend-supplied quote).
+    /// @return estimate Estimated native BNB cost in wei for one fulfillment.
+    function estimateDrawCost(uint256 gasPrice) public view returns (uint256 estimate) {
+        (
+            ,
+            ,
+            ,
+            ,
+            uint32 gasAfterPaymentCalculation,
+            uint32 fulfillmentFlatFeeNativePPM,
+            ,
+            uint8 nativePremiumPercentage,
+        ) = vrfCoordinator.s_config();
+
+        uint256 gasCost = (uint256(callbackGasLimit) + uint256(gasAfterPaymentCalculation)) * gasPrice;
+        uint256 flatFeeNative = 1e12 * uint256(fulfillmentFlatFeeNativePPM);
+        estimate = ((gasCost * (100 + uint256(nativePremiumPercentage))) / 100) + flatFeeNative;
+    }
+
+    /// @notice Returns the required and currently available native BNB balance on raffle `id`'s VRF subscription
+    ///         at the current `tx.gasprice`.
+    /// @param id Raffle ID.
+    /// @return required Minimum native BNB balance required by `requestDraw` / `rerequestDraw`.
+    /// @return available Current native BNB balance on the raffle's VRF subscription (0 if already canceled).
+    function drawFundingStatus(uint256 id) external view returns (uint256 required, uint256 available) {
+        Raffle storage r = _raffles[id];
+        required = _requiredDrawBalance(r.drawFeePaid, tx.gasprice);
+        if (!r.subCanceled) {
+            (, uint96 nativeBalance,,,) = vrfCoordinator.getSubscription(r.subId);
+            available = uint256(nativeBalance);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Internal Helpers
     // -------------------------------------------------------------------------
+
+    function _requiredDrawBalance(uint256 drawFeePaid, uint256 gasPrice) internal view returns (uint256) {
+        uint256 doubledEstimate = 2 * estimateDrawCost(gasPrice);
+        return drawFeePaid >= doubledEstimate ? drawFeePaid : doubledEstimate;
+    }
+
+    function _requireSufficientDrawFunding(Raffle storage r) internal view {
+        (, uint96 nativeBalance,,,) = vrfCoordinator.getSubscription(r.subId);
+        uint256 available = uint256(nativeBalance);
+        uint256 required = _requiredDrawBalance(r.drawFeePaid, tx.gasprice);
+        if (available < required) {
+            revert InsufficientDrawBalance(required, available);
+        }
+    }
 
     function _requireVRFLaneAvailable() internal view {
         (bool exists,) = vrfCoordinator.s_provingKeys(vrfKeyHash);

@@ -1341,4 +1341,221 @@ contract YellowSlotTest is Test {
         assertEq(ys.getRaffle(id).winner, expectedWinner);
         assertEq(expectedWinner.balance, prize);
     }
+
+    // -------------------------------------------------------------------------
+    // YS3-01: Request-Time Funding Guard, Estimate Views & Rerequest Guard
+    // -------------------------------------------------------------------------
+
+    function test_EstimateDrawCostAndDrawFundingStatus() public {
+        vrfCoordinator.setMockBillingConfig(37_185, 500, 60);
+
+        // At gasPrice = 0, estimate equals flatFeeNative = 500 * 1e12 = 0.0005 ether
+        assertEq(ys.estimateDrawCost(0), 0.0005 ether);
+
+        // At gasPrice = 20 gwei:
+        // (200_000 + 37_185) * 20 gwei * 160 / 100 + 0.0005 ether = 0.00808992 ether
+        uint256 expected20Gwei = (((uint256(CALLBACK_GAS_LIMIT) + 37_185) * 20 gwei) * 160) / 100 + 0.0005 ether;
+        assertEq(ys.estimateDrawCost(20 gwei), expected20Gwei);
+
+        uint64 endTime = uint64(block.timestamp + 1 hours);
+        vm.prank(creator);
+        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+
+        // Low gas price: 2 * estimate < drawFeePaid -> required == drawFeePaid
+        vm.txGasPrice(1 gwei);
+        (uint256 reqLow, uint256 availLow) = ys.drawFundingStatus(id);
+        assertEq(reqLow, DRAW_FEE);
+        assertEq(availLow, DRAW_FEE);
+
+        // High gas price: 2 * estimate > drawFeePaid -> required == 2 * estimate
+        vm.txGasPrice(20 gwei);
+        (uint256 reqHigh, uint256 availHigh) = ys.drawFundingStatus(id);
+        assertEq(reqHigh, 2 * expected20Gwei);
+        assertEq(availHigh, DRAW_FEE);
+        assertGt(reqHigh, availHigh);
+    }
+
+    function test_RequestDrawInsufficientBalanceStaysOpenThenTopUpSucceeds() public {
+        vrfCoordinator.setMockBillingConfig(37_185, 500, 60);
+
+        uint64 endTime = uint64(vm.getBlockTimestamp() + 1 hours);
+        vm.startPrank(creator);
+        uint256 id1 = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        uint256 id2 = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        vm.stopPrank();
+
+        vm.prank(alice);
+        ys.enterRaffle(id1);
+        vm.prank(alice);
+        ys.enterRaffle(id2);
+
+        vm.warp(endTime);
+        vm.txGasPrice(20 gwei);
+
+        (uint256 required, uint256 available) = ys.drawFundingStatus(id1);
+        assertGt(required, available);
+
+        // Underfunded requestDraw reverts and leaves raffle Open
+        vm.expectRevert(abi.encodeWithSelector(YellowSlot.InsufficientDrawBalance.selector, required, available));
+        ys.requestDraw(id1);
+        assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Open));
+        assertEq(ys.getRaffle(id1).vrfRequestId, 0);
+        assertEq(ys.getRaffle(id1).drawRequestedAt, 0);
+
+        // Partial top-up (1 wei short) still reverts and keeps raffle Open
+        uint256 deficit = required - available;
+        vm.prank(bob);
+        ys.topUpDraw{value: deficit - 1}(id1);
+        vm.expectRevert(abi.encodeWithSelector(YellowSlot.InsufficientDrawBalance.selector, required, required - 1));
+        ys.requestDraw(id1);
+        assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Open));
+
+        // Final 1 wei top-up makes requestDraw succeed
+        vm.prank(bob);
+        ys.topUpDraw{value: 1}(id1);
+        uint256 reqId = ys.requestDraw(id1);
+        assertGt(reqId, 0);
+        assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Drawing));
+
+        vrfCoordinator.fulfillRandomWords(reqId, address(ys));
+        ys.settle(id1);
+        ys.reclaimDrawFee(id1);
+        assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Completed));
+
+        // Raffle 2 was never topped up -> stays Open -> refundUndrawn after 14d -> reclaimDrawFee succeeds
+        vm.expectRevert(abi.encodeWithSelector(YellowSlot.InsufficientDrawBalance.selector, required, DRAW_FEE));
+        ys.requestDraw(id2);
+        assertEq(uint8(ys.getRaffle(id2).state), uint8(YellowSlot.RaffleState.Open));
+
+        vm.warp(endTime + ys.DRAW_GRACE());
+        ys.refundUndrawn(id2);
+        assertEq(uint8(ys.getRaffle(id2).state), uint8(YellowSlot.RaffleState.Refunded));
+        ys.reclaimDrawFee(id2);
+        assertTrue(ys.getRaffle(id2).subCanceled);
+    }
+
+    function test_RerequestDrawFundingGuardRequiresTopUp() public {
+        uint64 endTime = uint64(vm.getBlockTimestamp() + 1 hours);
+        vm.prank(creator);
+        uint256 id = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        vm.prank(alice);
+        ys.enterRaffle(id);
+
+        vm.warp(endTime);
+        uint256 req1 = ys.requestDraw(id);
+        uint256 subId = ys.getRaffle(id).subId;
+
+        // Simulate consumed failed callback (pendingRequestExists == false)
+        vm.mockCall(
+            address(vrfCoordinator),
+            abi.encodeWithSelector(IVRFCoordinatorV2Plus.pendingRequestExists.selector, subId),
+            abi.encode(false)
+        );
+
+        // Case 1: gas price spike pushes 2 * estimate above subscription balance
+        vrfCoordinator.setMockBillingConfig(37_185, 500, 60);
+        vm.txGasPrice(20 gwei);
+        (uint256 required, uint256 available) = ys.drawFundingStatus(id);
+        assertGt(required, available);
+
+        vm.expectRevert(abi.encodeWithSelector(YellowSlot.InsufficientDrawBalance.selector, required, available));
+        ys.rerequestDraw(id);
+        assertEq(ys.getRaffle(id).vrfRequestId, req1);
+        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Drawing));
+
+        // Top up to meet required balance -> rerequestDraw succeeds
+        vm.prank(bob);
+        ys.topUpDraw{value: required - available}(id);
+        uint256 req2 = ys.rerequestDraw(id);
+        assertNotEq(req2, req1);
+        assertEq(ys.getRaffle(id).vrfRequestId, req2);
+
+        // Case 2: even at tx.gasprice = 0, nativeBalance below drawFeePaid reverts rerequestDraw
+        vm.txGasPrice(0);
+        uint96 drainedBal = uint96(DRAW_FEE - 1);
+        address[] memory consumers = new address[](1);
+        consumers[0] = address(ys);
+        vm.mockCall(
+            address(vrfCoordinator),
+            abi.encodeWithSelector(IVRFCoordinatorV2Plus.getSubscription.selector, subId),
+            abi.encode(uint96(0), drainedBal, uint64(1), address(ys), consumers)
+        );
+        vm.expectRevert(abi.encodeWithSelector(YellowSlot.InsufficientDrawBalance.selector, DRAW_FEE, uint256(drainedBal)));
+        ys.rerequestDraw(id);
+    }
+
+    // -------------------------------------------------------------------------
+    // YS3-03: abortStuckDraw Allowed After 30 Days Even Without Pending Commitment
+    // -------------------------------------------------------------------------
+
+    function test_AbortStuckDrawWithNoPendingCommitmentAfter30Days() public {
+        uint64 endTime = uint64(vm.getBlockTimestamp() + 1 hours);
+        vm.startPrank(creator);
+        uint256 id1 = ys.createRaffle{value: 2 ether + DRAW_FEE}(address(0), 2 ether, endTime, 10, TERMS_HASH);
+        uint256 id2 = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        vm.stopPrank();
+
+        vm.prank(alice);
+        ys.enterRaffle(id1);
+        vm.prank(alice);
+        ys.enterRaffle(id2);
+
+        vm.warp(endTime);
+        uint256 req1 = ys.requestDraw(id1);
+        ys.requestDraw(id2);
+        uint64 requestedAt = uint64(vm.getBlockTimestamp());
+        uint256 subId1 = ys.getRaffle(id1).subId;
+        uint256 subId2 = ys.getRaffle(id2).subId;
+
+        // Simulate consumed failed callbacks (no pending commitment) on both raffles
+        vm.mockCall(
+            address(vrfCoordinator),
+            abi.encodeWithSelector(IVRFCoordinatorV2Plus.pendingRequestExists.selector, subId1),
+            abi.encode(false)
+        );
+        vm.mockCall(
+            address(vrfCoordinator),
+            abi.encodeWithSelector(IVRFCoordinatorV2Plus.pendingRequestExists.selector, subId2),
+            abi.encode(false)
+        );
+
+        // Before 30 days, abortStuckDraw reverts with DrawNotStuck
+        vm.warp(requestedAt + ys.STUCK_DRAW_AFTER() - 1);
+        vm.expectRevert(YellowSlot.DrawNotStuck.selector);
+        ys.abortStuckDraw(id1);
+
+        // At exact 30 days: on raffle 2, rerequestDraw wins if it lands first and resets drawRequestedAt
+        vm.warp(requestedAt + ys.STUCK_DRAW_AFTER());
+        ys.rerequestDraw(id2);
+        assertEq(ys.getRaffle(id2).drawRequestedAt, uint64(vm.getBlockTimestamp()));
+        vm.expectRevert(YellowSlot.DrawNotStuck.selector);
+        ys.abortStuckDraw(id2);
+
+        // Now simulate incompatible coordinator settings (key deregistered) on raffle 1:
+        // rerequestDraw reverts VRFLaneUnavailable, but abortStuckDraw succeeds with no pending commitment!
+        vrfCoordinator.setProvingKey(KEY_HASH, false, 0);
+        vm.expectRevert(YellowSlot.VRFLaneUnavailable.selector);
+        ys.rerequestDraw(id1);
+
+        vm.expectEmit(true, true, false, false);
+        emit YellowSlot.DrawAborted(id1, bob);
+        vm.expectEmit(true, true, true, true);
+        emit YellowSlot.RaffleRefunded(id1, creator, address(0), 2 ether, bob);
+        vm.prank(bob);
+        ys.abortStuckDraw(id1);
+
+        assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Refunded));
+        assertEq(ys.requestIdToRaffleId(req1), 0);
+        assertEq(ys.credits(creator, address(0)), 2 ether);
+
+        // Since no pending request exists, reclaimDrawFee also succeeds and returns unused BNB
+        ys.reclaimDrawFee(id1);
+        assertTrue(ys.getRaffle(id1).subCanceled);
+        assertEq(ys.credits(creator, address(0)), 2 ether + DRAW_FEE);
+
+        // Subsequent rerequestDraw reverts RaffleNotDrawing
+        vrfCoordinator.setProvingKey(KEY_HASH, true, 100 gwei);
+        vm.expectRevert(YellowSlot.RaffleNotDrawing.selector);
+        ys.rerequestDraw(id1);
+    }
 }

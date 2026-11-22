@@ -32,6 +32,16 @@ contract VRFCoordinatorV2_5MockHarness is VRFCoordinatorV2_5Mock {
         s_config.minimumRequestConfirmations = minConfirmations;
         s_config.maxGasLimit = maxGasLimit;
     }
+
+    function setMockBillingConfig(
+        uint32 gasAfterPaymentCalculation,
+        uint32 fulfillmentFlatFeeNativePPM,
+        uint8 nativePremiumPercentage
+    ) external {
+        s_config.gasAfterPaymentCalculation = gasAfterPaymentCalculation;
+        s_config.fulfillmentFlatFeeNativePPM = fulfillmentFlatFeeNativePPM;
+        s_config.nativePremiumPercentage = nativePremiumPercentage;
+    }
 }
 
 /// @notice Standard 18-decimal ERC-20 mock (e.g. BSC USDT).

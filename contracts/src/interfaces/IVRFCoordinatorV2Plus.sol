@@ -18,6 +18,17 @@ interface IVRFCoordinatorV2Plus {
 
     function pendingRequestExists(uint256 subId) external view returns (bool);
 
+    function getSubscription(uint256 subId)
+        external
+        view
+        returns (
+            uint96 balance,
+            uint96 nativeBalance,
+            uint64 reqCount,
+            address subOwner,
+            address[] memory consumers
+        );
+
     function s_provingKeys(bytes32 keyHash) external view returns (bool exists, uint64 maxGas);
 
     function s_config()
