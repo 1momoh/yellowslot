@@ -11,11 +11,7 @@ import {
   STUCK_DRAW_SECONDS,
 } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
-import {
-  fetchRaffleDetail,
-  getRaffleAvailability,
-  type RaffleDetail,
-} from "@/lib/chain";
+import { fetchRaffleDetail, type RaffleDetail } from "@/lib/chain";
 import {
   displayHandle,
   formatSerial,
@@ -24,15 +20,17 @@ import {
   parsePositiveBigIntId,
   shortAddress,
 } from "@/lib/format";
+import { getRaffleStatus } from "@/lib/dropStatus";
 import { makeWalletClient } from "@/lib/wallet";
 import { getPublicClient } from "@/lib/client";
 import { useChainNow } from "@/lib/useNow";
 import type { ExpectedTermsFields, TermsVerificationResult } from "@/lib/terms";
-import { RaffleStub } from "@/components/TicketStub";
+import { RaffleTicketCard } from "@/components/TicketCard";
 import { TermsBadge } from "@/components/TermsBadge";
-import { BawPanel } from "@/components/BawPanel";
+import { CommandPanel } from "@/components/CommandPanel";
 import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
+import { ErrorNotice } from "@/components/ErrorNotice";
 
 const ENTRANT_PAGE_SIZE = 50;
 
@@ -49,13 +47,13 @@ function RaffleDetailInner() {
   const [entrantPage, setEntrantPage] = useState(0);
   const [description, setDescription] = useState<string>("");
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
 
   const [wallet, setWallet] = useState<ConnectedWalletState | null>(null);
   const [txBusy, setTxBusy] = useState(false);
   const [txStatus, setTxStatus] = useState<TxStatus>("idle");
   const [txHash, setTxHash] = useState<string | null>(null);
-  const [txError, setTxError] = useState<string | null>(null);
+  const [txError, setTxError] = useState<unknown>(null);
 
   const nowSec = useChainNow(raffle?.blockTimestamp ?? null, snapshotLocalMs, 1000);
   const reqIdRef = useRef(0);
@@ -99,7 +97,7 @@ function RaffleDetailInner() {
       } catch (err) {
         if (reqId !== reqIdRef.current) return;
         if (!silent || !hasLoadedRef.current) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(err);
         }
       } finally {
         if (reqId === reqIdRef.current) {
@@ -148,9 +146,23 @@ function RaffleDetailInner() {
     }
   }, []);
 
+  const findEntryNumber = useCallback(
+    (address: string) => {
+      if (!raffle) return null;
+      const lower = address.toLowerCase();
+      const fromMap = raffle.entrantIndexByAgent[lower];
+      if (fromMap) return fromMap;
+      const found = raffle.entrantList.find((e) => e.agent.toLowerCase() === lower);
+      if (!found) return null;
+      return { handle: found.handle, entryNumber: found.index + 1 };
+    },
+    [raffle]
+  );
+
   async function runAction(
     fnName:
       | "requestDraw"
+      | "rerequestDraw"
       | "settle"
       | "reclaimDrawFee"
       | "refundEmpty"
@@ -214,7 +226,7 @@ function RaffleDetailInner() {
         const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
         if (receipt.status === "reverted") {
           setTxStatus("reverted");
-          setTxError("The transaction failed. Nothing was changed.");
+          setTxError(new Error("execution reverted"));
         } else {
           setTxStatus("confirmed");
           await load(true);
@@ -224,11 +236,11 @@ function RaffleDetailInner() {
         if (name.includes("Timeout")) {
           setTxStatus("timeout");
         } else {
-          setTxError(waitErr instanceof Error ? waitErr.message : String(waitErr));
+          setTxError(waitErr);
         }
       }
     } catch (err) {
-      setTxError(err instanceof Error ? err.message : String(err));
+      setTxError(err);
     } finally {
       setTxBusy(false);
     }
@@ -237,7 +249,7 @@ function RaffleDetailInner() {
   if (!raffleId) {
     return (
       <EmptyState
-        message="This link doesn’t point to a raffle. Choose one from the drops page."
+        message="This link doesn't point to a raffle. Choose one from the drops page."
         showCreateLink={false}
       />
     );
@@ -254,7 +266,8 @@ function RaffleDetailInner() {
     );
   }
 
-  const availability = getRaffleAvailability(raffle, nowSec, raffle.paused);
+  const status = getRaffleStatus(raffle, nowSec, raffle.paused);
+  const closingLabel = status.closingLabel;
   const needsTopUp =
     !raffle.subCanceled &&
     !raffle.fundingError &&
@@ -264,6 +277,8 @@ function RaffleDetailInner() {
 
   const drawWindowOpen = raffle.state === 1 && nowSec >= raffle.endTime && raffle.entrants > 0;
   const canRequestDraw = drawWindowOpen && !needsTopUp && !raffle.fundingError;
+  const canRerequestWindow = raffle.state === 2 && raffle.pendingDrawRequest === false;
+  const canRerequestDraw = canRerequestWindow && !needsTopUp && !raffle.fundingError;
   const canRefundEmpty = raffle.state === 1 && nowSec >= raffle.endTime && raffle.entrants === 0;
   const canRefundUndrawn =
     raffle.state === 1 &&
@@ -278,6 +293,7 @@ function RaffleDetailInner() {
 
   const hasAnyAction =
     drawWindowOpen ||
+    canRerequestWindow ||
     canRefundEmpty ||
     canRefundUndrawn ||
     canSettle ||
@@ -292,16 +308,16 @@ function RaffleDetailInner() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 28, minWidth: 0 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+      <div className="breadcrumb-bar">
         <Link href="/drops" className="inline-link muted" style={{ fontSize: 14 }}>
-          Back to drops
+          ← All drops
         </Link>
         <span className="mono muted" style={{ fontSize: 13 }}>
           {formatSerial("raffle", raffle.id)}
         </span>
       </div>
 
-      <RaffleStub
+      <RaffleTicketCard
         raffle={raffle}
         nowSec={nowSec}
         paused={raffle.paused}
@@ -314,9 +330,28 @@ function RaffleDetailInner() {
         </div>
       )}
 
-      <div className="detail-grid">
-        {/* Left column: verified rules, winner, draw deposit, entrants */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
+      <div className="detail-grid detail-grid-action-first">
+        {/* Single mounted CommandPanel whose mode changes with status; visual order matches DOM order on desktop & mobile */}
+        <div className="detail-side-col">
+          <CommandPanel
+            kind="raffle"
+            dropId={raffle.id}
+            endTime={raffle.endTime}
+            nowSec={nowSec}
+            raffleState={raffle.state}
+            status={status}
+            isOpen={status.isOpen}
+            unavailableReason={status.stamp}
+            refreshKey={snapshotLocalMs ?? 0}
+            wallet={wallet}
+            onWalletChange={setWallet}
+            findEntryNumber={findEntryNumber}
+            onSuccessRefresh={() => load(true)}
+          />
+        </div>
+
+        {/* Main column: verified rules, winner, draw deposit, next steps, entrants */}
+        <div className="detail-main-col">
           <TermsBadge
             termsHash={raffle.termsHash}
             expected={expectedTerms}
@@ -326,7 +361,7 @@ function RaffleDetailInner() {
           {/* Winner block */}
           {raffle.state === 4 && (
             <section className="panel" style={{ borderColor: "var(--yellow)" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+              <div className="ticket-meta-row">
                 <h2 className="display" style={{ fontSize: 32 }}>
                   Winner
                 </h2>
@@ -396,8 +431,8 @@ function RaffleDetailInner() {
                 </a>
               </li>
               <li className="data-row">
-                <span className="muted">Entry closes</span>
-                <span className="mono tabular">{formatUtcDate(raffle.endTime)}</span>
+                <span className="muted">Status</span>
+                <span className="mono tabular">{closingLabel}</span>
               </li>
               <li className="data-row">
                 <span className="muted">Draw deposit paid</span>
@@ -411,12 +446,7 @@ function RaffleDetailInner() {
                   ) : raffle.fundingError ? (
                     <span className="text-error">
                       Unavailable right now{" "}
-                      <button
-                        type="button"
-                        className="inline-link"
-                        style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
-                        onClick={() => load(false)}
-                      >
+                      <button type="button" className="text-btn-link" onClick={() => load(false)}>
                         Try again
                       </button>
                     </span>
@@ -428,11 +458,13 @@ function RaffleDetailInner() {
                 </span>
               </li>
             </ul>
-            <details style={{ marginTop: 12 }}>
-              <summary style={{ fontSize: 13, color: "var(--fade)" }}>
-                Technical details
-              </summary>
+            <details className="tech-details" style={{ marginTop: 12 }}>
+              <summary>Technical details</summary>
               <ul className="data-list" style={{ fontSize: 12, marginTop: 8 }}>
+                <li className="data-row">
+                  <span className="muted">Scheduled end time</span>
+                  <span className="mono tabular">{formatUtcDate(raffle.endTime)}</span>
+                </li>
                 <li className="data-row">
                   <span className="muted">VRF subscription balance</span>
                   <span className="mono tabular wrap-anywhere">
@@ -462,7 +494,7 @@ function RaffleDetailInner() {
                 Next steps
               </h2>
               <p className="muted" style={{ margin: "4px 0 0", fontSize: 14 }}>
-                Anyone with a connected wallet can take the available actions. Prizes go to the winner. Refunds go to the creator.
+                Anyone with a connected wallet can trigger the next step. Prizes go to the winner; refunds go to the creator.
               </p>
             </div>
 
@@ -471,20 +503,20 @@ function RaffleDetailInner() {
                 {raffle.state === 1
                   ? `The draw can start after entries close at ${formatUtcDate(raffle.endTime)}.`
                   : raffle.state === 2
-                  ? "Waiting for the random draw result from Chainlink."
+                  ? "Waiting for the random draw result."
                   : "No actions are available for this raffle."}
               </p>
             ) : (
               <>
                 <WalletBar wallet={wallet} onChange={setWallet} compact />
-                {drawWindowOpen && needsTopUp && (
+                {(drawWindowOpen || canRerequestWindow) && needsTopUp && (
                   <div className="notice">
                     The draw deposit is short by{" "}
                     {formatTokenAmount(topUpShortfall, undefined, { exact: true })}. Top it up
                     before picking the winner.
                   </div>
                 )}
-                {drawWindowOpen && raffle.fundingError && (
+                {(drawWindowOpen || canRerequestWindow) && raffle.fundingError && (
                   <div className="notice notice-error">
                     Could not check the draw deposit balance. Refresh before picking the winner.
                   </div>
@@ -498,6 +530,16 @@ function RaffleDetailInner() {
                       onClick={() => runAction("requestDraw")}
                     >
                       Start the random draw
+                    </button>
+                  )}
+                  {canRerequestWindow && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={!wallet || !!wrongChain || txBusy || !canRerequestDraw}
+                      onClick={() => runAction("rerequestDraw")}
+                    >
+                      Request the draw again
                     </button>
                   )}
                   {canSettle && (
@@ -562,21 +604,6 @@ function RaffleDetailInner() {
                   )}
                 </div>
 
-                <div className="mono muted" style={{ fontSize: 11 }}>
-                  Contract calls:{" "}
-                  {[
-                    drawWindowOpen && "requestDraw",
-                    canSettle && "settle",
-                    canReclaim && "reclaimDrawFee",
-                    canRefundEmpty && "refundEmpty",
-                    canRefundUndrawn && "refundUndrawn",
-                    canAbortStuck && "abortStuckDraw",
-                    needsTopUp && "topUpDraw",
-                  ]
-                    .filter(Boolean)
-                    .join(", ")}
-                </div>
-
                 {txHash && (
                   <div className={txStatus === "reverted" ? "notice notice-error" : "notice"}>
                     {txStatus === "pending" && "Waiting for confirmation: "}
@@ -593,23 +620,33 @@ function RaffleDetailInner() {
                     </a>
                   </div>
                 )}
-                {txError && <div className="notice notice-error">{txError}</div>}
+                {txError ? <ErrorNotice error={txError} /> : null}
+
+                <details className="tech-details">
+                  <summary>Technical details</summary>
+                  <div className="mono muted" style={{ fontSize: 12, marginTop: 6 }}>
+                    Contract calls:{" "}
+                    {[
+                      drawWindowOpen && "requestDraw",
+                      canRerequestWindow && "rerequestDraw",
+                      canSettle && "settle",
+                      canReclaim && "reclaimDrawFee",
+                      canRefundEmpty && "refundEmpty",
+                      canRefundUndrawn && "refundUndrawn",
+                      canAbortStuck && "abortStuckDraw",
+                      needsTopUp && "topUpDraw",
+                    ]
+                      .filter(Boolean)
+                      .join(", ")}
+                  </div>
+                </details>
               </>
             )}
           </section>
 
           {/* Entrants list */}
           <section className="panel">
-            <div
-              style={{
-                display: "flex",
-                alignItems: "baseline",
-                justifyContent: "space-between",
-                gap: 12,
-                flexWrap: "wrap",
-                marginBottom: 10,
-              }}
-            >
+            <div className="ticket-meta-row" style={{ marginBottom: 10 }}>
               <h2 className="display" style={{ fontSize: 28 }}>
                 Entries ({raffle.entrants})
               </h2>
@@ -623,12 +660,7 @@ function RaffleDetailInner() {
             {raffle.logsError && (
               <div className="notice" style={{ marginBottom: 12 }}>
                 Some entry details couldn&apos;t be loaded right now.{" "}
-                <button
-                  type="button"
-                  className="inline-link"
-                  style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
-                  onClick={() => load(false)}
-                >
+                <button type="button" className="text-btn-link" onClick={() => load(false)}>
                   Try again
                 </button>
               </div>
@@ -681,7 +713,7 @@ function RaffleDetailInner() {
                             className="mono muted inline-link"
                             style={{ fontSize: 12 }}
                           >
-                            View transaction
+                            Receipt
                           </a>
                         )}
                       </div>
@@ -724,14 +756,6 @@ function RaffleDetailInner() {
             )}
           </section>
         </div>
-
-        {/* Right column: Enter with your agent */}
-        <BawPanel
-          kind="raffle"
-          dropId={raffle.id}
-          isOpen={availability.isOpen}
-          unavailableReason={availability.reason}
-        />
       </div>
     </div>
   );

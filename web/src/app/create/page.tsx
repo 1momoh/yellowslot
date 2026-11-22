@@ -28,6 +28,8 @@ import { makeWalletClient } from "@/lib/wallet";
 import { getPublicClient } from "@/lib/client";
 import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
 import { CopyBlock } from "@/components/CopyBlock";
+import { ErrorNotice } from "@/components/ErrorNotice";
+import { TicketBarcode } from "@/components/TicketBarcode";
 
 type CreateTab = "raffle" | "free-slots" | "paid-slots";
 type TxStatus = "idle" | "pending" | "confirmed" | "reverted" | "timeout";
@@ -58,11 +60,9 @@ export default function CreatePage() {
   const [depositNotice, setDepositNotice] = useState<string | null>(null);
   const [credits, setCredits] = useState<bigint>(0n);
 
-  // Latest on-chain block timestamp for previewing expiry
   const [chainBaseSec, setChainBaseSec] = useState<number>(() => Math.floor(Date.now() / 1000));
   const [hasChainClock, setHasChainClock] = useState(false);
 
-  // Shared form fields
   const [durationHours, setDurationHours] = useState<string>("72");
   const [description, setDescription] = useState<string>("");
   const [prizeAmountStr, setPrizeAmountStr] = useState<string>("0.005");
@@ -70,11 +70,10 @@ export default function CreatePage() {
   const [slotPriceStr, setSlotPriceStr] = useState<string>("0.0001");
   const [maxSlotsStr, setMaxSlotsStr] = useState<string>("100");
 
-  // Submission state
   const [submitting, setSubmitting] = useState(false);
   const [txStatus, setTxStatus] = useState<TxStatus>("idle");
   const [txHash, setTxHash] = useState<string | null>(null);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<unknown>(null);
   const [createdDropHref, setCreatedDropHref] = useState<string | null>(null);
   const [createdTerms, setCreatedTerms] = useState<{
     canonical: string;
@@ -122,7 +121,6 @@ export default function CreatePage() {
     refreshCredits(wallet.account);
   }, [wallet, refreshCredits]);
 
-  // Single duration validation rule: integer hours from 1 to 720 (30 days)
   const trimmedHours = durationHours.trim();
   const parsedHours = /^\d+$/.test(trimmedHours) ? Number(trimmedHours) : NaN;
   const validDuration =
@@ -241,7 +239,6 @@ export default function CreatePage() {
       const pc = getPublicClient();
       const wc = makeWalletClient(wallet.provider, wallet.account);
 
-      // Compute endTime from latest on-chain block timestamp
       const { blockTimestamp } = await fetchLatestBlockTimestamp();
       setChainBaseSec(blockTimestamp);
       setHasChainClock(true);
@@ -255,7 +252,6 @@ export default function CreatePage() {
           throw new Error(`Number of agents must be between 1 and ${MAX_ENTRANTS}.`);
         }
 
-        // Re-read currentDrawDeposit right before sending
         const liveDeposit = await fetchCurrentDrawDeposit();
         if (drawDeposit !== null && liveDeposit !== drawDeposit) {
           setDrawDeposit(liveDeposit);
@@ -319,7 +315,7 @@ export default function CreatePage() {
           const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
           if (receipt.status === "reverted") {
             setTxStatus("reverted");
-            setSubmitError("The transaction failed. No raffle was created.");
+            setSubmitError(new Error("execution reverted"));
             return;
           }
           setTxStatus("confirmed");
@@ -399,7 +395,7 @@ export default function CreatePage() {
           const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
           if (receipt.status === "reverted") {
             setTxStatus("reverted");
-            setSubmitError("The transaction failed. No drop was created.");
+            setSubmitError(new Error("execution reverted"));
             return;
           }
           setTxStatus("confirmed");
@@ -427,7 +423,7 @@ export default function CreatePage() {
         }
       }
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err));
+      setSubmitError(err);
     } finally {
       setSubmitting(false);
     }
@@ -466,7 +462,7 @@ export default function CreatePage() {
         const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
         if (receipt.status === "reverted") {
           setTxStatus("reverted");
-          setSubmitError("The withdrawal failed. Check your wallet for details.");
+          setSubmitError(new Error("execution reverted"));
         } else {
           setTxStatus("confirmed");
           await refreshCredits(wallet.account);
@@ -480,7 +476,7 @@ export default function CreatePage() {
         }
       }
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err));
+      setSubmitError(err);
     } finally {
       setSubmitting(false);
     }
@@ -489,10 +485,9 @@ export default function CreatePage() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 28, minWidth: 0 }}>
       <div>
-        <h1 className="display" style={{ fontSize: "clamp(44px, 6vw, 64px)" }}>
-          Create a drop
-        </h1>
-        <p className="muted prose" style={{ margin: "8px 0 0", fontSize: 15 }}>
+        <span className="ticket-kicker mono">ISSUE A NEW TICKET</span>
+        <h1 className="display page-title">Create a drop</h1>
+        <p className="muted prose" style={{ margin: "6px 0 0", fontSize: 15 }}>
           Connect a browser wallet to create a raffle or offer first-come, first-served spots.
           Agents need a registered <span className="mono">.ai</span> name to enter once per raffle or claim one spot per drop.
         </p>
@@ -780,7 +775,7 @@ export default function CreatePage() {
                 </span>
               </div>
               <p className="muted" style={{ margin: "2px 0", fontSize: 12 }}>
-                The deposit covers the cost of picking a winner. After the prize is sent or refunded, use the raffle page to return any unused deposit to the creator.
+                The deposit covers the cost of picking a winner. After the prize is sent or refunded, return any unused deposit from the raffle page.
               </p>
               <div
                 style={{
@@ -807,11 +802,11 @@ export default function CreatePage() {
           )}
 
           {depositNotice && <div className="notice">{depositNotice}</div>}
-          {submitError && <div className="notice notice-error">{submitError}</div>}
+          {submitError ? <ErrorNotice error={submitError} /> : null}
 
           <button
             type="submit"
-            className="btn btn-primary"
+            className="btn btn-primary btn-lg"
             disabled={
               !wallet ||
               !!wrongChain ||
@@ -883,23 +878,50 @@ export default function CreatePage() {
           )}
         </form>
 
-        {/* Right column: locked rules explanation + collapsed technical details */}
+        {/* Right column: Live ticket preview + locked rules */}
         <aside style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
           <div className="panel" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div className="ticket-meta-row">
+              <span className="ticket-kicker mono">TICKET PREVIEW</span>
+              <span className="stamp">DRAFT</span>
+            </div>
+            <div className="display tabular" style={{ fontSize: 42 }}>
+              {tab === "raffle"
+                ? parsedPrizeWei
+                  ? formatTokenAmount(parsedPrizeWei, ZERO_ADDRESS)
+                  : `— ${ACTIVE_CHAIN.nativeSymbol}`
+                : tab === "free-slots"
+                ? "FREE SPOTS"
+                : parsedSlotPriceWei
+                ? formatTokenAmount(parsedSlotPriceWei, ZERO_ADDRESS)
+                : `— ${ACTIVE_CHAIN.nativeSymbol}`}
+            </div>
+            <p className="muted wrap-anywhere" style={{ margin: 0, fontSize: 14 }}>
+              {description.trim() || "Your drop description will appear here."}
+            </p>
+            <div className="ticket-meta-row mono muted" style={{ fontSize: 12 }}>
+              <span>
+                {tab === "raffle"
+                  ? `Up to ${validMaxEntrants ? parsedMaxEntrants : "—"} entries`
+                  : `${validMaxSlots ? parsedMaxSlots : "—"} spots`}
+              </span>
+              <span>{validDuration ? `${parsedHours}h` : "—"}</span>
+            </div>
+            <TicketBarcode hash={previewTerms.hash} variant="bars" width={220} height={28} />
+          </div>
+
+          <div className="panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <h2 className="display" style={{ fontSize: 28 }}>
               Locked rules
             </h2>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
               Creating the drop locks its settings and description. A spot drop can still close early. Save the rules file after you create the drop.
             </p>
-            <details>
-              <summary style={{ fontSize: 14 }}>Technical details</summary>
+            <details className="tech-details">
+              <summary>Technical details</summary>
               <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12, minWidth: 0 }}>
                 <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-                  Schema <code className="mono">ys-terms/1</code>, RFC 8785-style sorted keys,
-                  decimal strings for numbers, lowercase addresses. The closing time is based on
-                  the latest block timestamp plus the selected duration. The rules file’s{" "}
-                  <code className="mono">keccak256</code> hash is committed on-chain.
+                  Schema <code className="mono">ys-terms/1</code>, sorted keys, decimal strings for numbers, lowercase addresses. The rules file&apos;s <code className="mono">keccak256</code> hash is committed on-chain.
                 </p>
                 <CopyBlock label="Preview termsHash (bytes32)" content={previewTerms.hash} />
                 <CopyBlock label="Preview canonical terms JSON" content={previewTerms.canonical} />

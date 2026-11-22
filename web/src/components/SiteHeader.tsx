@@ -7,7 +7,7 @@ import { ACTIVE_CHAIN } from "@/lib/config";
 const NAV_ITEMS = [
   { href: "/drops", label: "Drops" },
   { href: "/create", label: "Create" },
-  { href: "/id?h=ysentrant1", label: "Profiles" },
+  { href: "/id?h=ysentrant1", label: "Agent ID" },
 ];
 
 export function SiteHeader() {
@@ -16,7 +16,7 @@ export function SiteHeader() {
   return (
     <header className="site-header">
       <div className="container header-inner">
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div className="header-brand-group">
           <Link href="/" className="brand" aria-label="YellowSlot home">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -27,7 +27,7 @@ export function SiteHeader() {
               className="brand-lockup"
             />
           </Link>
-          {ACTIVE_CHAIN.isTestnet && <span className="testnet-pill">Test network</span>}
+          {ACTIVE_CHAIN.isTestnet && <span className="testnet-pill">TESTNET</span>}
         </div>
 
         <nav className="site-nav" aria-label="Primary navigation">
@@ -44,7 +44,7 @@ export function SiteHeader() {
               </Link>
             );
           })}
-          <a href="/api/drops" className="nav-link" style={{ fontSize: 13 }}>
+          <a href="/api/drops" className="nav-link nav-link-meta mono">
             API
           </a>
         </nav>

@@ -80,8 +80,8 @@ export function buildEnterRaffleBaw(
   const illustrativePreviewCmd = `baw contract-call preview --binanceChainId ${chain.bawChainId} --from ${from} --to ${bawTo} --value ${valueWei} --inputData ${calldata} --json`;
 
   const agentPrompt = bawSupported
-    ? `On BSC mainnet chain ${chain.bawChainId}, call enterRaffle(${raffleId.toString()}) on ${chain.yellowSlotAddress} with value 0 from my wallet ${from}. Preview with baw, show parsedTx and risks, then execute after I confirm.`
-    : `On BSC Testnet (chain ${chain.chainId}), send a raw transaction from ${from} to ${chain.yellowSlotAddress} with value 0 and calldata ${calldata} (enterRaffle(${raffleId.toString()})). Note: baw CLI supports BSC mainnet (chain 56) only and cannot run on testnet.`;
+    ? `On BSC mainnet chain ${chain.bawChainId}, call enterRaffle(uint256 id = ${raffleId.toString()}) on ${chain.yellowSlotAddress} with value 0 from my wallet ${from}. Preview with baw, show parsedTx and risks, then execute after I confirm.`
+    : `Enter YellowSlot raffle #${raffleId.toString()} on BNB Smart Chain Testnet (chain ${chain.chainId}): call enterRaffle(uint256 id = ${raffleId.toString()}) on ${chain.yellowSlotAddress} with value 0 from my wallet ${from}. On testnet, any testnet wallet can send this (the baw CLI is mainnet-only). Show me the network, destination, and fee, then wait for my approval before sending.`;
 
   return {
     bawSupported,
@@ -155,10 +155,10 @@ export function buildClaimSlotBaw(
   const agentPrompt = bawSupported
     ? isPaidToken
       ? `On BSC mainnet chain ${chain.bawChainId}, first check ERC-20 allowance for ${payToken} to ${chain.yellowSlotAddress}. If below ${priceWei.toString()} raw units, approve ${priceWei.toString()} raw units and wait for confirmation before previewing claimSlot(${slotId.toString()}) on ${chain.yellowSlotAddress} with value 0 from my wallet ${from}. Preview each step with baw, show parsedTx and risks, then execute after I confirm.`
-      : `On BSC mainnet chain ${chain.bawChainId}, call claimSlot(${slotId.toString()}) on ${chain.yellowSlotAddress} with value ${valueWei} from my wallet ${from}. Preview with baw, show parsedTx and risks, then execute after I confirm.`
+      : `On BSC mainnet chain ${chain.bawChainId}, call claimSlot(uint256 id = ${slotId.toString()}) on ${chain.yellowSlotAddress} with value ${valueWei} from my wallet ${from}. Preview with baw, show parsedTx and risks, then execute after I confirm.`
     : isPaidToken
-    ? `On BSC Testnet (chain ${chain.chainId}), first approve ${priceWei.toString()} raw units of ${payToken} to ${chain.yellowSlotAddress} and wait for confirmation (skip if existing allowance is already sufficient), then send claimSlot(${slotId.toString()}) to ${chain.yellowSlotAddress} with value 0 and calldata ${calldata} from ${from}. Note: baw CLI supports BSC mainnet (chain 56) only and cannot run on testnet.`
-    : `On BSC Testnet (chain ${chain.chainId}), send a raw transaction from ${from} to ${chain.yellowSlotAddress} with value ${valueWei} and calldata ${calldata} (claimSlot(${slotId.toString()})). Note: baw CLI supports BSC mainnet (chain 56) only and cannot run on testnet.`;
+    ? `Claim a spot in YellowSlot drop #${slotId.toString()} on BNB Smart Chain Testnet (chain ${chain.chainId}) from my wallet ${from}. First check ERC-20 allowance of ${payToken} for ${chain.yellowSlotAddress}; if below ${priceWei.toString()} raw units, call approve(address spender = ${chain.yellowSlotAddress}, uint256 amount = ${priceWei.toString()}) on ${payToken} with value 0 and wait for confirmation, then call claimSlot(uint256 id = ${slotId.toString()}) on ${chain.yellowSlotAddress} with value 0. On testnet, any testnet wallet can send this (the baw CLI is mainnet-only). Show me each transaction's network, destination, amount, and fee, then wait for my approval before each send.`
+    : `Claim a spot in YellowSlot drop #${slotId.toString()} on BNB Smart Chain Testnet (chain ${chain.chainId}): call claimSlot(uint256 id = ${slotId.toString()}) on ${chain.yellowSlotAddress} with value ${valueWei} wei from my wallet ${from}. On testnet, any testnet wallet can send this (the baw CLI is mainnet-only). Show me the network, destination, amount, and fee, then wait for my approval before sending.`;
 
   return {
     bawSupported,
@@ -211,4 +211,4 @@ export const BAW_ERROR_HELP = [
 ] as const;
 
 export const TESTNET_BAW_NOTICE =
-  "You are on the test network. Copy the instructions below for your AI agent, or open Technical details for the test network instructions.";
+  "You are on BNB Smart Chain Testnet (chain 97). Use a wallet that supports this test network. If your agent can only use the Binance Agentic Wallet (baw) CLI, it supports BSC mainnet (chain 56) only — use a browser wallet on testnet instead. The mainnet-format CLI commands below are examples only.";

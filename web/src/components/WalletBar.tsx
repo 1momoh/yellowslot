@@ -11,6 +11,7 @@ import {
   type Eip1193Provider,
 } from "@/lib/wallet";
 import { shortAddress } from "@/lib/format";
+import { ErrorNotice } from "./ErrorNotice";
 
 export interface ConnectedWalletState {
   account: Address;
@@ -30,7 +31,7 @@ export function WalletBar({
 }) {
   const [discovered, setDiscovered] = useState<DiscoveredWallet[]>([]);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
 
   const walletRef = useRef(wallet);
   walletRef.current = wallet;
@@ -79,7 +80,7 @@ export function WalletBar({
       const { account, chainId } = await connectProvider(w.provider);
       onChangeRef.current({ account, chainId, provider: w.provider, walletName: w.name });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(err);
     } finally {
       setBusy(false);
     }
@@ -96,7 +97,7 @@ export function WalletBar({
       if (!current || current.provider !== latest.provider) return;
       if (!verified.account) {
         onChangeRef.current(null);
-        setError("Your wallet disconnected while switching networks. Please connect again.");
+        setError(new Error("Your wallet disconnected while switching networks. Connect again."));
         return;
       }
       onChangeRef.current({
@@ -105,14 +106,14 @@ export function WalletBar({
         chainId: verified.chainId,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(err);
     } finally {
       setBusy(false);
     }
   }
 
   const wrongChain = wallet && wallet.chainId !== ACTIVE_CHAIN.chainId;
-  const networkLabel = ACTIVE_CHAIN.isTestnet ? "BNB Test Network" : ACTIVE_CHAIN.name;
+  const networkLabel = ACTIVE_CHAIN.isTestnet ? "BNB Smart Chain Testnet" : ACTIVE_CHAIN.name;
 
   return (
     <div
@@ -130,18 +131,21 @@ export function WalletBar({
       >
         <div style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 600, fontSize: 14 }}>
-            {wallet ? `Connected: ${wallet.walletName}` : "Your wallet"}
+            {wallet ? `Connected: ${wallet.walletName}` : "Browser wallet"}
           </div>
           {wallet ? (
-            <div className="mono wrap-anywhere" style={{ fontSize: 13, color: "var(--yellow)", marginTop: 2 }}>
+            <div
+              className="mono wrap-anywhere"
+              style={{ fontSize: 13, color: "var(--yellow)", marginTop: 2 }}
+            >
               {shortAddress(wallet.account)}
-              {wrongChain ? " (wrong network)" : ""}
+              {wrongChain ? " · wrong network" : ""}
             </div>
           ) : (
             <div className="muted" style={{ fontSize: 13 }}>
               {discovered.length > 0
                 ? "Connect your browser wallet to continue."
-                : "No wallet found in this browser. Open this page in a browser with a wallet installed and enabled."}
+                : "No browser wallet found. Install one, or use the agent command."}
             </div>
           )}
         </div>
@@ -152,7 +156,7 @@ export function WalletBar({
               <button
                 key={w.id}
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary btn-sm"
                 disabled={busy}
                 onClick={() => handleConnect(w)}
               >
@@ -163,7 +167,7 @@ export function WalletBar({
           {wallet && wrongChain && (
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-primary btn-sm"
               disabled={busy}
               onClick={handleSwitch}
             >
@@ -174,7 +178,7 @@ export function WalletBar({
           {wallet && (
             <button
               type="button"
-              className="btn btn-ghost"
+              className="btn btn-ghost btn-sm"
               disabled={busy}
               onClick={() => onChangeRef.current(null)}
             >
@@ -186,15 +190,11 @@ export function WalletBar({
 
       {wrongChain && (
         <div className="notice notice-error">
-          Your wallet is on the wrong network. Switch to {networkLabel} to continue.
+          Switch your wallet to {networkLabel}.
         </div>
       )}
 
-      {error && (
-        <div className="text-error wrap-anywhere" style={{ fontSize: 13 }}>
-          {error}
-        </div>
-      )}
+      {error ? <ErrorNotice error={error} /> : null}
     </div>
   );
 }

@@ -96,10 +96,8 @@ export function TermsBadge({
           <p className="muted wrap-anywhere" style={{ margin: 0, fontSize: 13 }}>
             The rules file matches the information saved when this drop was created.
           </p>
-          <details>
-            <summary style={{ fontSize: 13, color: "var(--fade)" }}>
-              Technical details
-            </summary>
+          <details className="tech-details">
+            <summary>Technical details</summary>
             <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
               <div className="mono muted wrap-anywhere" style={{ fontSize: 12 }}>
                 Terms hash: <span title={termsHash}>{shortHash(termsHash, 14, 10)}</span>
@@ -132,10 +130,8 @@ export function TermsBadge({
           <p className="text-error wrap-anywhere" style={{ margin: 0, fontSize: 13 }}>
             The published rules file does not match this drop&apos;s locked settings.
           </p>
-          <details>
-            <summary style={{ fontSize: 13, color: "var(--fade)" }}>
-              Technical details
-            </summary>
+          <details className="tech-details">
+            <summary>Technical details</summary>
             <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
               <p className="muted wrap-anywhere" style={{ margin: 0, fontSize: 12 }}>
                 File <code className="mono">{result.url}</code> hashes to{" "}
@@ -163,10 +159,8 @@ export function TermsBadge({
           <p className="muted wrap-anywhere" style={{ margin: 0, fontSize: 13 }}>
             YellowSlot could not find a rules file for this drop.
           </p>
-          <details>
-            <summary style={{ fontSize: 13, color: "var(--fade)" }}>
-              Technical details
-            </summary>
+          <details className="tech-details">
+            <summary>Technical details</summary>
             <p className="muted wrap-anywhere" style={{ margin: "8px 0 0", fontSize: 12 }}>
               Expected file at <code className="mono">{result.url}</code> matching{" "}
               <code className="mono">{shortHash(termsHash, 14, 10)}</code>.
@@ -190,9 +184,10 @@ export function TermsBadge({
             </button>
           </div>
           {result.errorDetail && (
-            <div className="mono muted wrap-anywhere" style={{ fontSize: 12 }}>
-              Details: {result.errorDetail}
-            </div>
+            <details className="tech-details">
+              <summary>Technical details</summary>
+              <pre className="tech-raw mono wrap-anywhere">{result.errorDetail}</pre>
+            </details>
           )}
         </div>
       )}
@@ -202,10 +197,8 @@ export function TermsBadge({
           <p className="text-error wrap-anywhere" style={{ margin: 0, fontSize: 13 }}>
             The published rules file does not match what was locked when this drop was created.
           </p>
-          <details>
-            <summary style={{ fontSize: 13, color: "var(--fade)" }}>
-              Technical details
-            </summary>
+          <details className="tech-details">
+            <summary>Technical details</summary>
             <p className="muted wrap-anywhere" style={{ margin: "8px 0 0", fontSize: 12 }}>
               <code className="mono">{result.url}</code> hashed to{" "}
               <code className="mono">{result.computedHash}</code>, expected{" "}

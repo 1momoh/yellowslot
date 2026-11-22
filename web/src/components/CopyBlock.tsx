@@ -2,6 +2,35 @@
 
 import { useRef, useState } from "react";
 
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  const prevActive = document.activeElement as HTMLElement | null;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    throw new Error("Clipboard API unavailable");
+  } catch {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.setAttribute("readonly", "");
+    el.style.position = "fixed";
+    el.style.opacity = "0";
+    el.style.pointerEvents = "none";
+    document.body.appendChild(el);
+    el.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    document.body.removeChild(el);
+    prevActive?.focus?.();
+    return ok;
+  }
+}
+
 export function CopyBlock({
   label,
   content,
@@ -15,35 +44,9 @@ export function CopyBlock({
   const buttonRef = useRef<HTMLButtonElement | null>(null);
 
   async function handleCopy() {
-    const prevActive = document.activeElement as HTMLElement | null;
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(content);
-        setStatus("copied");
-        window.setTimeout(() => setStatus("idle"), 1800);
-        return;
-      }
-      throw new Error("Clipboard API unavailable");
-    } catch {
-      const el = document.createElement("textarea");
-      el.value = content;
-      el.setAttribute("readonly", "");
-      el.style.position = "fixed";
-      el.style.opacity = "0";
-      el.style.pointerEvents = "none";
-      document.body.appendChild(el);
-      el.select();
-      let ok = false;
-      try {
-        ok = document.execCommand("copy");
-      } catch {
-        ok = false;
-      }
-      document.body.removeChild(el);
-      (prevActive ?? buttonRef.current)?.focus?.();
-      setStatus(ok ? "copied" : "failed");
-      window.setTimeout(() => setStatus("idle"), 2200);
-    }
+    const ok = await copyTextToClipboard(content);
+    setStatus(ok ? "copied" : "failed");
+    window.setTimeout(() => setStatus("idle"), ok ? 1800 : 2200);
   }
 
   return (

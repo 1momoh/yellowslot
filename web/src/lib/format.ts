@@ -49,11 +49,11 @@ export function slotStampLabel(
   nowSec: number,
   opts?: { paused?: boolean; tokenAllowed?: boolean }
 ): string {
+  if (claimed >= maxSlots) return "Sold out";
   if (closed) return "Closed";
-  if (claimed >= maxSlots) return "All spots claimed";
-  if (opts?.paused) return "Paused";
-  if (opts?.tokenAllowed === false) return "Payment currency unavailable";
   if (nowSec >= endTime) return "Ended";
+  if (opts?.paused) return "Paused";
+  if (opts?.tokenAllowed === false) return "Unavailable";
   return "Open";
 }
 
@@ -164,7 +164,7 @@ export function formatCountdown(endTimeSec: number, nowSec: number): string {
   const mins = Math.floor((diff % 3600) / 60);
   const secs = diff % 60;
   const pad = (n: number) => String(n).padStart(2, "0");
-  if (days > 0) return `${days}d ${pad(hours)}h ${pad(mins)}m`;
+  if (days > 0) return `${days}d ${pad(hours)}h ${pad(mins)}m ${pad(secs)}s`;
   if (hours > 0) return `${hours}h ${pad(mins)}m ${pad(secs)}s`;
   return `${mins}m ${pad(secs)}s`;
 }

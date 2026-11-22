@@ -101,20 +101,20 @@ export function getSlotAvailability(
     tokenAllowed: s.tokenAllowed,
   });
 
+  if (s.claimedCount >= s.maxSlots) {
+    return { isOpen: false, reason: "Sold out", stamp };
+  }
   if (s.closed) {
     return { isOpen: false, reason: "Closed by creator", stamp };
   }
-  if (s.claimedCount >= s.maxSlots) {
-    return { isOpen: false, reason: "All spots claimed", stamp };
+  if (nowSec >= s.endTime) {
+    return { isOpen: false, reason: "Claiming closed", stamp };
   }
   if (paused) {
     return { isOpen: false, reason: "Temporarily paused", stamp };
   }
   if (!s.tokenAllowed) {
     return { isOpen: false, reason: "Payment currency unavailable", stamp };
-  }
-  if (nowSec >= s.endTime) {
-    return { isOpen: false, reason: "Claiming closed", stamp };
   }
   return { isOpen: true, reason: null, stamp };
 }
@@ -152,8 +152,12 @@ export interface RaffleDetail extends RaffleSummary {
   fundingRequired: bigint;
   fundingAvailable: bigint;
   fundingError: boolean;
+  /** Result of vrfCoordinator.pendingRequestExists(subId) while state === 2 (Drawing), or null if unavailable / not drawing */
+  pendingDrawRequest: boolean | null;
   logsError: boolean;
   entrantList: EntrantRecord[];
+  /** Lookup map of lowercase agent address -> 1-based entry number across all entrants (when available) */
+  entrantIndexByAgent: Record<string, { handle: string; entryNumber: number }>;
   entrantOffset: number;
   entrantLimit: number;
   winnerHandle: string;
@@ -409,6 +413,16 @@ export async function fetchAllDrops(): Promise<AllDropsResult> {
   };
 }
 
+const VRF_COORDINATOR_PENDING_ABI = [
+  {
+    type: "function",
+    name: "pendingRequestExists",
+    inputs: [{ name: "subId", type: "uint256" }],
+    outputs: [{ name: "", type: "bool" }],
+    stateMutability: "view",
+  },
+] as const;
+
 export async function fetchRaffleDetail(
   id: bigint,
   entrantOffset = 0,
@@ -472,6 +486,26 @@ export async function fetchRaffleDetail(
       fundingAvailable = avail;
     } catch {
       fundingError = true;
+    }
+  }
+
+  let pendingDrawRequest: boolean | null = null;
+  if (Number(r.state) === 2 && !r.subCanceled) {
+    try {
+      const coordinatorAddr = await client.readContract({
+        address: addr,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "vrfCoordinator",
+      });
+      const pending = await client.readContract({
+        address: coordinatorAddr,
+        abi: VRF_COORDINATOR_PENDING_ABI,
+        functionName: "pendingRequestExists",
+        args: [r.subId],
+      });
+      pendingDrawRequest = Boolean(pending);
+    } catch {
+      pendingDrawRequest = null;
     }
   }
 
@@ -604,6 +638,31 @@ export async function fetchRaffleDetail(
     }
   }
 
+  const entrantIndexByAgent: Record<string, { handle: string; entryNumber: number }> = {};
+  if (!logsError && enterLogs.length === totalEntrants && totalEntrants > 0) {
+    const orderedLogs = [...enterLogs].sort((a, b) => {
+      const ab = a.blockNumber ?? 0n;
+      const bb = b.blockNumber ?? 0n;
+      if (ab !== bb) return ab < bb ? -1 : 1;
+      return (a.logIndex ?? 0) - (b.logIndex ?? 0);
+    });
+    orderedLogs.forEach((log, idx) => {
+      const agentAddr = (log.args.agent as string | undefined)?.toLowerCase();
+      if (agentAddr) {
+        entrantIndexByAgent[agentAddr] = {
+          handle: (log.args.handle as string | undefined) ?? "",
+          entryNumber: idx + 1,
+        };
+      }
+    });
+  }
+  for (const e of entrantList) {
+    entrantIndexByAgent[e.agent.toLowerCase()] = {
+      handle: e.handle,
+      entryNumber: e.index + 1,
+    };
+  }
+
   return {
     kind: "raffle",
     id,
@@ -627,8 +686,10 @@ export async function fetchRaffleDetail(
     fundingRequired,
     fundingAvailable,
     fundingError,
+    pendingDrawRequest,
     logsError,
     entrantList,
+    entrantIndexByAgent,
     entrantOffset: safeOffset,
     entrantLimit,
     winnerHandle,

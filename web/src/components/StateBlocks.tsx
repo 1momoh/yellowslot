@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ErrorNotice } from "./ErrorNotice";
 
 export function StubSkeleton({ count = 2 }: { count?: number }) {
   return (
@@ -41,22 +42,8 @@ export function ErrorState({
   message,
   onRetry,
 }: {
-  message: string;
+  message: unknown;
   onRetry?: () => void;
 }) {
-  return (
-    <div className="panel notice-error" role="alert" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <p style={{ margin: 0, color: "var(--error)", fontWeight: 600 }}>Could not load this information</p>
-      <p style={{ margin: 0, fontSize: 14 }} className="muted">
-        {message}
-      </p>
-      {onRetry && (
-        <div>
-          <button type="button" className="btn" onClick={onRetry}>
-            Try again
-          </button>
-        </div>
-      )}
-    </div>
-  );
+  return <ErrorNotice error={message} onRetry={onRetry} />;
 }

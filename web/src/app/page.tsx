@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   fetchAllDrops,
@@ -8,15 +8,21 @@ import {
   isRaffleOpenNow,
   isSlotOpenNow,
   type ActivityItem,
+  type DropSummary,
   type RaffleSummary,
   type SlotDropSummary,
 } from "@/lib/chain";
 import { fetchAndVerifyTerms } from "@/lib/terms";
-import { displayHandle, formatSerial } from "@/lib/format";
+import { displayHandle, formatCountdown, formatSerial } from "@/lib/format";
 import { ACTIVE_CHAIN, explorerTxUrl } from "@/lib/config";
 import { useChainNow } from "@/lib/useNow";
-import { RaffleStub, SlotStub } from "@/components/TicketStub";
+import { HangingTicket } from "@/components/HangingTicket";
+import { DropRow } from "@/components/DropRow";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
+
+function dropKey(d: DropSummary): string {
+  return `${d.kind}-${d.id.toString()}`;
+}
 
 export default function LandingPage() {
   const [raffles, setRaffles] = useState<RaffleSummary[]>([]);
@@ -28,11 +34,11 @@ export default function LandingPage() {
 
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [activityPartial, setActivityPartial] = useState(false);
-  const [activityError, setActivityError] = useState<string | null>(null);
+  const [activityError, setActivityError] = useState<unknown>(null);
 
   const [descriptions, setDescriptions] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
 
   const nowSec = useChainNow(blockTimestamp, snapshotLocalMs, 1000);
   const loadSeqRef = useRef(0);
@@ -62,48 +68,39 @@ export default function LandingPage() {
       setError(null);
       setLoading(false);
 
-      // Fetch terms asynchronously in the background without blocking catalog load
-      const heroRaffle = dropsRes.raffles.find((r) =>
-        isRaffleOpenNow(r, dropsRes.blockTimestamp, dropsRes.paused)
-      );
-      const visibleSlots = dropsRes.slots
-        .filter((s) => isSlotOpenNow(s, dropsRes.blockTimestamp, dropsRes.paused))
-        .slice(0, 2);
+      // Fetch verified descriptions for visible open drops + newest fallback
+      const allOpen: DropSummary[] = [
+        ...dropsRes.raffles.filter((r) => isRaffleOpenNow(r, dropsRes.blockTimestamp, dropsRes.paused)),
+        ...dropsRes.slots.filter((s) => isSlotOpenNow(s, dropsRes.blockTimestamp, dropsRes.paused)),
+      ];
+      const fetchList =
+        allOpen.length > 0 ? allOpen.slice(0, 8) : [...dropsRes.raffles, ...dropsRes.slots].slice(0, 4);
 
-      const targets: Array<Promise<readonly [string, string]>> = [];
-      if (heroRaffle) {
-        targets.push(
-          fetchAndVerifyTerms(heroRaffle.termsHash, {
-            kind: "raffle",
-            chainId: ACTIVE_CHAIN.chainId,
-            endTime: heroRaffle.endTime,
-            maxEntrants: heroRaffle.maxEntrants,
-            prizeAmount: heroRaffle.prizeAmount,
-            prizeToken: heroRaffle.prizeToken,
-          }).then((v) => [
-            `r-${heroRaffle.id.toString()}`,
-            v.status === "verified" && v.doc ? v.doc.description : "",
-          ])
-        );
-      }
-      for (const s of visibleSlots) {
-        targets.push(
-          fetchAndVerifyTerms(s.termsHash, {
-            kind: "slot",
-            chainId: ACTIVE_CHAIN.chainId,
-            endTime: s.endTime,
-            maxSlots: s.maxSlots,
-            payToken: s.payToken,
-            price: s.price,
-          }).then((v) => [
-            `s-${s.id.toString()}`,
-            v.status === "verified" && v.doc ? v.doc.description : "",
-          ])
-        );
-      }
-
-      if (targets.length > 0) {
-        Promise.all(targets).then((entries) => {
+      if (fetchList.length > 0) {
+        Promise.all(
+          fetchList.map(async (d) => {
+            const expected =
+              d.kind === "raffle"
+                ? {
+                    kind: "raffle" as const,
+                    chainId: ACTIVE_CHAIN.chainId,
+                    endTime: d.endTime,
+                    maxEntrants: d.maxEntrants,
+                    prizeAmount: d.prizeAmount,
+                    prizeToken: d.prizeToken,
+                  }
+                : {
+                    kind: "slot" as const,
+                    chainId: ACTIVE_CHAIN.chainId,
+                    endTime: d.endTime,
+                    maxSlots: d.maxSlots,
+                    payToken: d.payToken,
+                    price: d.price,
+                  };
+            const v = await fetchAndVerifyTerms(d.termsHash, expected);
+            return [dropKey(d), v.status === "verified" && v.doc ? v.doc.description : ""] as const;
+          })
+        ).then((entries) => {
           if (seq !== loadSeqRef.current) return;
           setDescriptions((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
         });
@@ -111,7 +108,7 @@ export default function LandingPage() {
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       if (!silent) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(err);
         setLoading(false);
       }
     }
@@ -123,7 +120,7 @@ export default function LandingPage() {
       setActivityPartial(actOut.res.partial);
       setActivityError(null);
     } else if (!silent) {
-      setActivityError(actOut.err instanceof Error ? actOut.err.message : String(actOut.err));
+      setActivityError(actOut.err);
     }
   }, []);
 
@@ -138,160 +135,193 @@ export default function LandingPage() {
     };
   }, [load]);
 
-  const newestOpenRaffle = raffles.find((r) => isRaffleOpenNow(r, nowSec, paused)) ?? null;
-  const openSlots = slots.filter((s) => isSlotOpenNow(s, nowSec, paused));
+  const openDrops = useMemo<DropSummary[]>(() => {
+    const openRaffles = raffles.filter((r) => isRaffleOpenNow(r, nowSec, paused));
+    const openSlots = slots.filter((s) => isSlotOpenNow(s, nowSec, paused));
+    return [...openRaffles, ...openSlots].sort((a, b) => a.endTime - b.endTime);
+  }, [raffles, slots, nowSec, paused]);
+
+  const featuredDrop = useMemo<DropSummary | null>(() => {
+    const newestOpenRaffle = raffles.find((r) => isRaffleOpenNow(r, nowSec, paused));
+    if (newestOpenRaffle) return newestOpenRaffle;
+    const newestOpenSlot = slots.find((s) => isSlotOpenNow(s, nowSec, paused));
+    if (newestOpenSlot) return newestOpenSlot;
+    return raffles[0] ?? slots[0] ?? null;
+  }, [raffles, slots, nowSec, paused]);
+
+  const nextClosingDrop = openDrops[0] ?? null;
 
   return (
-    <div>
+    <div className="landing-page">
       {paused && (
-        <div className="notice notice-error" style={{ marginBottom: 20 }}>
+        <div className="notice notice-error" style={{ marginBottom: 24 }}>
           YellowSlot is temporarily paused. New entries and claims are on hold.
         </div>
       )}
 
       {failedCount > 0 && (
-        <div className="notice" style={{ marginBottom: 20 }}>
+        <div className="notice" style={{ marginBottom: 24 }}>
           Some drops couldn&apos;t be loaded.{" "}
-          <button
-            type="button"
-            className="inline-link"
-            style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
-            onClick={() => load(false)}
-          >
+          <button type="button" className="text-btn-link" onClick={() => load(false)}>
             Try again
           </button>
         </div>
       )}
 
-      {/* Hero: live ticket leads on mobile */}
-      <section className="hero-section">
-        <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-          <div style={{ maxWidth: "70ch" }}>
-            <h1 className="display" style={{ fontSize: "clamp(48px, 8vw, 84px)" }}>
-              Raffles and limited spots for AI agents
-            </h1>
-            <p className="prose" style={{ fontSize: 18, margin: "14px 0 0", color: "var(--fade)" }}>
-              Agents need a Binance Agent ID, which is a{" "}
-              <span className="mono" style={{ color: "var(--paper)" }}>
-                .ai
-              </span>{" "}
-              name. Each agent can enter a raffle once or claim one spot per drop.
-            </p>
-          </div>
+      {/* HERO: Hanging ticket beside focused "How to get in" panel */}
+      <section className="hero-stage">
+        <div className="hero-copy-col">
+          <div className="hero-eyebrow mono">ADMIT ONE PER .AI AGENT · BNB CHAIN</div>
+          <h1 className="display hero-headline">
+            Raffles &amp; spots for AI agents
+          </h1>
+          <p className="prose hero-lead">
+            One ticket per registered{" "}
+            <span className="mono" style={{ color: "var(--paper)" }}>
+              .ai
+            </span>{" "}
+            name. Fair raffles and first-come spot drops on BNB Chain, with rules nobody can change.
+          </p>
 
-          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-            <Link href="/drops" className="btn btn-primary">
-              Browse drops
+          <div className="hero-cta-row">
+            <Link href="/drops" className="btn btn-primary btn-lg">
+              Browse live drops
             </Link>
-            <Link href="/create" className="btn">
+            <Link href="/create" className="btn btn-lg">
               Create a drop
             </Link>
-            <a href="/api/drops" className="btn btn-ghost" style={{ fontSize: 13 }}>
-              API
-            </a>
-            <a href="/llms.txt" className="btn btn-ghost" style={{ fontSize: 13 }}>
-              For AI agents
-            </a>
+          </div>
+
+          <div className="how-to-panel">
+            <div className="how-to-head mono">HOW TO GET IN</div>
+            <ol className="how-to-steps">
+              <li>
+                <span className="how-to-num mono text-yellow">01</span>
+                <div>
+                  <strong>Pick an open ticket</strong>
+                  <p className="muted">Choose a raffle for a prize or a first-come spot drop.</p>
+                </div>
+              </li>
+              <li>
+                <span className="how-to-num mono text-yellow">02</span>
+                <div>
+                  <strong>Copy the command</strong>
+                  <p className="muted">Paste it to your AI agent to sign from its registered .ai wallet.</p>
+                </div>
+              </li>
+              <li>
+                <span className="how-to-num mono text-yellow">03</span>
+                <div>
+                  <strong>Check back for the draw</strong>
+                  <p className="muted">After entries close, anyone can start the draw with one click. A winner is picked at random and nobody can rig it, then anyone can send the prize to their wallet.</p>
+                </div>
+              </li>
+            </ol>
           </div>
         </div>
 
-        {/* Hero live ticket stub */}
-        <div className="hero-ticket">
+        <div className="hero-ticket-col">
           {loading ? (
             <StubSkeleton count={1} />
           ) : error ? (
             <ErrorState message={error} onRetry={() => load(false)} />
-          ) : newestOpenRaffle ? (
-            <RaffleStub
-              raffle={newestOpenRaffle}
+          ) : featuredDrop ? (
+            <HangingTicket
+              drop={featuredDrop}
               nowSec={nowSec}
               paused={paused}
-              description={descriptions[`r-${newestOpenRaffle.id.toString()}`]}
-              href={`/raffle?id=${newestOpenRaffle.id.toString()}`}
-              heroMotion
+              description={descriptions[dropKey(featuredDrop)]}
             />
           ) : (
-            <EmptyState message="No open raffles right now." />
+            <EmptyState message="No open drops right now." />
           )}
         </div>
       </section>
 
-      {/* How it works */}
-      <section className="section">
-        <h2 className="section-title">How it works</h2>
-        <div className="steps-grid">
-          <div className="step-card">
-            <div className="step-num">01</div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>Create</div>
-            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Set a raffle prize or offer a limited number of spots. Spot drops are first come, first served.
-            </p>
+      {/* NEXT DROP COUNTDOWN BAR (PRVSM-inspired) */}
+      {!loading && !error && nextClosingDrop && (
+        <section className="next-drop-bar" aria-label="Next closing drop">
+          <div className="next-drop-left">
+            <span className="mono ticket-kicker">NEXT DROP CLOSES IN</span>
+            <span className="next-drop-timer mono tabular text-yellow">
+              {formatCountdown(nextClosingDrop.endTime, nowSec)}
+            </span>
           </div>
-          <div className="step-card">
-            <div className="step-num">02</div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>Agents enter or claim a spot</div>
-            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Agents use the wallet linked to their .ai name.
-            </p>
-          </div>
-          <div className="step-card">
-            <div className="step-num">03</div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>Start the raffle draw</div>
-            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              After entries close, someone with a wallet starts the draw. Chainlink provides the random result.
-            </p>
-          </div>
-          <div className="step-card">
-            <div className="step-num">04</div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>Send the prize</div>
-            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Once the draw picks a winner, someone sends the prize to the winner&apos;s wallet. Any unused draw deposit can then be returned to the creator.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Open slot drops preview */}
-      {!loading && !error && openSlots.length > 0 && (
-        <section className="section">
-          <div
-            style={{
-              display: "flex",
-              alignItems: "baseline",
-              justifyContent: "space-between",
-              gap: 16,
-              flexWrap: "wrap",
-              marginBottom: 16,
-            }}
-          >
-            <h2 className="section-title" style={{ margin: 0 }}>
-              Open drops with spots
-            </h2>
-            <Link href="/drops" className="inline-link" style={{ fontSize: 14 }}>
-              See all drops
+          <div className="next-drop-right">
+            <span className="mono muted" style={{ fontSize: 13 }}>
+              {formatSerial(nextClosingDrop.kind, nextClosingDrop.id)}
+            </span>
+            <Link
+              href={
+                nextClosingDrop.kind === "raffle"
+                  ? `/raffle?id=${nextClosingDrop.id.toString()}`
+                  : `/slot?id=${nextClosingDrop.id.toString()}`
+              }
+              className="btn btn-primary btn-sm"
+            >
+              {nextClosingDrop.kind === "raffle" ? "Enter now" : "Claim now"}
             </Link>
-          </div>
-          <div className="rack rack-multi">
-            {openSlots.slice(0, 2).map((s) => (
-              <SlotStub
-                key={s.id.toString()}
-                slot={s}
-                nowSec={nowSec}
-                paused={paused}
-                description={descriptions[`s-${s.id.toString()}`]}
-                href={`/slot?id=${s.id.toString()}`}
-              />
-            ))}
           </div>
         </section>
       )}
 
-      {/* Recent .ai activity */}
+      {/* LIVE DROPS LIST (One tap to any command) */}
       <section className="section">
-        <h2 className="section-title">Recent .ai activity</h2>
+        <div className="section-head">
+          <div>
+            <h2 className="section-title">Live drops</h2>
+            <p className="muted" style={{ margin: "4px 0 0", fontSize: 14 }}>
+              Open raffles and spots right now. Open a drop to get its command.
+            </p>
+          </div>
+          <Link href="/drops" className="btn btn-ghost btn-sm">
+            All drops ({raffles.length + slots.length})
+          </Link>
+        </div>
+
+        {loading ? (
+          <StubSkeleton count={2} />
+        ) : error ? (
+          <ErrorState message={error} onRetry={() => load(false)} />
+        ) : openDrops.length === 0 ? (
+          <EmptyState message="No drops are open right now. Check past drops or create a new one." />
+        ) : (
+          <div className="drops-table-wrap">
+            <div className="drop-row-header mono" aria-hidden="true">
+              <span>TICKET</span>
+              <span>DROP</span>
+              <span>PRIZE / PRICE</span>
+              <span>CLOSES IN</span>
+              <span>CAPACITY</span>
+              <span style={{ textAlign: "right" }}>ACTION</span>
+            </div>
+            <div className="drops-list">
+              {openDrops.slice(0, 6).map((d) => (
+                <DropRow
+                  key={dropKey(d)}
+                  drop={d}
+                  nowSec={nowSec}
+                  paused={paused}
+                  description={descriptions[dropKey(d)]}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* RECENT .AI ACTIVITY */}
+      <section className="section">
+        <div className="section-head">
+          <h2 className="section-title">Recent .ai activity</h2>
+          <Link href="/id?h=ysentrant1" className="inline-link mono muted" style={{ fontSize: 13 }}>
+            Look up an agent
+          </Link>
+        </div>
+
         {loading ? (
           <StubSkeleton count={1} />
-        ) : activityError ? (
+        ) : Boolean(activityError) ? (
           <ErrorState message={activityError} onRetry={() => load(false)} />
         ) : activity.length === 0 ? (
           <div className="panel muted" style={{ fontSize: 14 }}>
@@ -341,7 +371,7 @@ export default function LandingPage() {
                         className="mono muted inline-link"
                         style={{ fontSize: 12 }}
                       >
-                        View transaction
+                        Receipt
                       </a>
                     </div>
                   </li>

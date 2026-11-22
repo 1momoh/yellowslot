@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ACTIVE_CHAIN, explorerAddressUrl, explorerTxUrl } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
-import { fetchSlotDetail, getSlotAvailability, type SlotDetail } from "@/lib/chain";
+import { fetchSlotDetail, type SlotDetail } from "@/lib/chain";
 import {
   displayHandle,
   formatSerial,
@@ -15,15 +15,17 @@ import {
   shortAddress,
   shortHash,
 } from "@/lib/format";
+import { getSlotStatus } from "@/lib/dropStatus";
 import { makeWalletClient } from "@/lib/wallet";
 import { getPublicClient } from "@/lib/client";
 import { useChainNow } from "@/lib/useNow";
 import type { ExpectedTermsFields, TermsVerificationResult } from "@/lib/terms";
-import { SlotStub } from "@/components/TicketStub";
+import { SlotTicketCard } from "@/components/TicketCard";
 import { TermsBadge } from "@/components/TermsBadge";
-import { BawPanel } from "@/components/BawPanel";
+import { CommandPanel } from "@/components/CommandPanel";
 import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
+import { ErrorNotice } from "@/components/ErrorNotice";
 
 type TxStatus = "idle" | "pending" | "confirmed" | "reverted" | "timeout";
 
@@ -37,13 +39,13 @@ function SlotDetailInner() {
   const [snapshotLocalMs, setSnapshotLocalMs] = useState<number | null>(null);
   const [description, setDescription] = useState("");
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
 
   const [wallet, setWallet] = useState<ConnectedWalletState | null>(null);
   const [txBusy, setTxBusy] = useState(false);
   const [txStatus, setTxStatus] = useState<TxStatus>("idle");
   const [txHash, setTxHash] = useState<string | null>(null);
-  const [txError, setTxError] = useState<string | null>(null);
+  const [txError, setTxError] = useState<unknown>(null);
 
   const nowSec = useChainNow(slot?.blockTimestamp ?? null, snapshotLocalMs, 1000);
   const reqIdRef = useRef(0);
@@ -82,7 +84,7 @@ function SlotDetailInner() {
       } catch (err) {
         if (reqId !== reqIdRef.current) return;
         if (!silent || !hasLoadedRef.current) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(err);
         }
       } finally {
         if (reqId === reqIdRef.current) {
@@ -131,6 +133,17 @@ function SlotDetailInner() {
     }
   }, []);
 
+  const findEntryNumber = useCallback(
+    (address: string) => {
+      if (!slot) return null;
+      const lower = address.toLowerCase();
+      const found = slot.claims.find((c) => c.agent.toLowerCase() === lower);
+      if (!found) return null;
+      return { handle: found.handle, entryNumber: found.slotNumber };
+    },
+    [slot]
+  );
+
   async function handleCloseDrop() {
     if (!wallet || !slot) return;
     setTxBusy(true);
@@ -165,7 +178,7 @@ function SlotDetailInner() {
         const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
         if (receipt.status === "reverted") {
           setTxStatus("reverted");
-          setTxError("Could not close the drop. Refresh to check its current status.");
+          setTxError(new Error("execution reverted"));
         } else {
           setTxStatus("confirmed");
           await load(true);
@@ -175,11 +188,11 @@ function SlotDetailInner() {
         if (name.includes("Timeout")) {
           setTxStatus("timeout");
         } else {
-          setTxError(waitErr instanceof Error ? waitErr.message : String(waitErr));
+          setTxError(waitErr);
         }
       }
     } catch (err) {
-      setTxError(err instanceof Error ? err.message : String(err));
+      setTxError(err);
     } finally {
       setTxBusy(false);
     }
@@ -188,7 +201,7 @@ function SlotDetailInner() {
   if (!slotId) {
     return (
       <EmptyState
-        message="This link doesn’t point to a spot drop. Choose one from the drops page."
+        message="This link doesn't point to a spot drop. Choose one from the drops page."
         showCreateLink={false}
       />
     );
@@ -205,26 +218,47 @@ function SlotDetailInner() {
     );
   }
 
-  const availability = getSlotAvailability(slot, nowSec, slot.paused);
+  const status = getSlotStatus(slot, nowSec, slot.paused);
+  const closingLabel = status.closingLabel;
   const isCreator = wallet && wallet.account.toLowerCase() === slot.creator.toLowerCase();
   const wrongChain = wallet && wallet.chainId !== ACTIVE_CHAIN.chainId;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 28, minWidth: 0 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+      <div className="breadcrumb-bar">
         <Link href="/drops" className="inline-link muted" style={{ fontSize: 14 }}>
-          Back to drops
+          ← All drops
         </Link>
         <span className="mono muted" style={{ fontSize: 13 }}>
           {formatSerial("slot", slot.id)}
         </span>
       </div>
 
-      <SlotStub slot={slot} nowSec={nowSec} paused={slot.paused} description={description} />
+      <SlotTicketCard slot={slot} nowSec={nowSec} paused={slot.paused} description={description} />
 
-      <div className="detail-grid">
-        {/* Left column */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
+      <div className="detail-grid detail-grid-action-first">
+        {/* Single mounted CommandPanel whose mode changes with status; visual order matches DOM order on desktop & mobile */}
+        <div className="detail-side-col">
+          <CommandPanel
+            kind="slot"
+            dropId={slot.id}
+            endTime={slot.endTime}
+            nowSec={nowSec}
+            payToken={slot.payToken}
+            priceWei={slot.price}
+            status={status}
+            isOpen={status.isOpen}
+            unavailableReason={status.stamp}
+            refreshKey={snapshotLocalMs ?? 0}
+            wallet={wallet}
+            onWalletChange={setWallet}
+            findEntryNumber={findEntryNumber}
+            onSuccessRefresh={() => load(true)}
+          />
+        </div>
+
+        {/* Main column */}
+        <div className="detail-main-col">
           <TermsBadge
             termsHash={slot.termsHash}
             expected={expectedTerms}
@@ -262,8 +296,8 @@ function SlotDetailInner() {
                 </span>
               </li>
               <li className="data-row">
-                <span className="muted">Closes</span>
-                <span className="mono tabular">{formatUtcDate(slot.endTime)}</span>
+                <span className="muted">Status</span>
+                <span className="mono tabular">{closingLabel}</span>
               </li>
             </ul>
             {slot.price > 0n && (
@@ -271,6 +305,15 @@ function SlotDetailInner() {
                 Payments go to the creator&apos;s withdrawable balance. The creator is responsible for delivering anything promised outside YellowSlot.
               </p>
             )}
+            <details className="tech-details" style={{ marginTop: 12 }}>
+              <summary>Technical details</summary>
+              <ul className="data-list" style={{ fontSize: 12, marginTop: 8 }}>
+                <li className="data-row">
+                  <span className="muted">Scheduled end time</span>
+                  <span className="mono tabular">{formatUtcDate(slot.endTime)}</span>
+                </li>
+              </ul>
+            </details>
           </section>
 
           {!slot.closed && (
@@ -280,7 +323,7 @@ function SlotDetailInner() {
               </h2>
               <p className="muted" style={{ margin: 0, fontSize: 13 }}>
                 Only the creator ({shortAddress(slot.creator)}) can close this drop early to stop
-                new claims.
+                new claims. Existing claims remain in place.
               </p>
               <WalletBar wallet={wallet} onChange={setWallet} compact />
               <div>
@@ -292,9 +335,6 @@ function SlotDetailInner() {
                 >
                   Close drop early
                 </button>
-              </div>
-              <div className="mono muted" style={{ fontSize: 11 }}>
-                Closing this drop leaves existing claims in place.
               </div>
               {txHash && (
                 <div className={txStatus === "reverted" ? "notice notice-error" : "notice"}>
@@ -312,7 +352,7 @@ function SlotDetailInner() {
                   </a>
                 </div>
               )}
-              {txError && <div className="notice notice-error">{txError}</div>}
+              {txError ? <ErrorNotice error={txError} /> : null}
             </section>
           )}
 
@@ -324,12 +364,7 @@ function SlotDetailInner() {
             {slot.claimsError ? (
               <div className="notice notice-error">
                 Could not load claims right now.{" "}
-                <button
-                  type="button"
-                  className="inline-link"
-                  style={{ background: "none", border: "none", color: "var(--yellow)", cursor: "pointer", padding: 0 }}
-                  onClick={() => load(false)}
-                >
+                <button type="button" className="text-btn-link" onClick={() => load(false)}>
                   Try again
                 </button>
               </div>
@@ -364,7 +399,7 @@ function SlotDetailInner() {
                         className="mono muted inline-link"
                         style={{ fontSize: 12 }}
                       >
-                        View transaction
+                        Receipt tx
                       </a>
                     </div>
                   </li>
@@ -373,16 +408,6 @@ function SlotDetailInner() {
             )}
           </section>
         </div>
-
-        {/* Right column: Claim with your agent */}
-        <BawPanel
-          kind="slot"
-          dropId={slot.id}
-          payToken={slot.payToken}
-          priceWei={slot.price}
-          isOpen={availability.isOpen}
-          unavailableReason={availability.reason}
-        />
       </div>
     </div>
   );

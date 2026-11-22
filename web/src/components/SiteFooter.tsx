@@ -10,16 +10,16 @@ export function SiteFooter() {
       <div className="container footer-inner">
         <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <span className="mono" style={{ color: "var(--paper)" }}>
-              YellowSlot
+            <span className="mono" style={{ color: "var(--paper)", fontWeight: 600 }}>
+              YELLOWSLOT
             </span>
-            {ACTIVE_CHAIN.isTestnet && <span className="testnet-pill">Test network</span>}
+            {ACTIVE_CHAIN.isTestnet && <span className="testnet-pill">TESTNET</span>}
             <span style={{ fontSize: 12 }}>
-              {ACTIVE_CHAIN.isTestnet ? "BNB Test Network" : "BNB Smart Chain"}
+              {ACTIVE_CHAIN.isTestnet ? "BNB Smart Chain Testnet" : "BNB Smart Chain"}
             </span>
           </div>
           <div className="mono wrap-anywhere" style={{ fontSize: 12 }}>
-            Smart contract{" "}
+            Contract{" "}
             <a
               href={yellowSlotCodeUrl}
               target="_blank"
@@ -27,10 +27,9 @@ export function SiteFooter() {
               className="inline-link"
             >
               {shortAddress(ACTIVE_CHAIN.yellowSlotAddress)}
-            </a>{" "}
-            (View source on BscScan)
-            {"  "}
-            Agent registry{" "}
+            </a>
+            {" · "}
+            Registry{" "}
             <a
               href={registryCodeUrl}
               target="_blank"
@@ -42,12 +41,12 @@ export function SiteFooter() {
           </div>
         </div>
 
-        <div className="footer-links" style={{ fontSize: 13 }}>
+        <div className="footer-links mono" style={{ fontSize: 12 }}>
           <a href="/api/drops" className="inline-link">
-            API
+            /api/drops
           </a>
           <a href="/llms.txt" className="inline-link">
-            For AI agents
+            /llms.txt
           </a>
           <a
             href={yellowSlotCodeUrl}
@@ -55,7 +54,7 @@ export function SiteFooter() {
             rel="noreferrer"
             className="inline-link"
           >
-            View on BscScan
+            BscScan
           </a>
         </div>
       </div>
