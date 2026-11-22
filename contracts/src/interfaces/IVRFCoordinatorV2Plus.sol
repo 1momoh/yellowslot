@@ -12,5 +12,7 @@ interface IVRFCoordinatorV2Plus {
 
     function fundSubscriptionWithNative(uint256 subId) external payable;
 
+    function cancelSubscription(uint256 subId, address to) external;
+
     function requestRandomWords(VRFV2PlusClient.RandomWordsRequest calldata req) external returns (uint256 requestId);
 }
