@@ -67,8 +67,9 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Gas reserved in `settle` so the fallback credit write and event always fit if a push fails.
     uint256 public constant SETTLE_FALLBACK_GAS_RESERVE = 60_000;
 
-    /// @notice Conservative upper bound for VRF proof verification and coordinator overhead gas.
-    uint256 public constant VRF_VERIFICATION_GAS = 150_000;
+    /// @notice Verification-gas allowance used in the VRF admission estimate (175,000 + gasAfterPaymentCalculation
+    ///         exceeds Chainlink's published 200,000 service verification estimate with margin).
+    uint256 public constant VRF_VERIFICATION_GAS = 175_000;
 
     // -------------------------------------------------------------------------
     // Immutables
@@ -473,7 +474,8 @@ contract YellowSlot is ReentrancyGuard {
     // -------------------------------------------------------------------------
 
     /// @notice Create a new Agent ID-gated raffle, escrow its prize, and fund an isolated VRF v2.5 subscription.
-    /// @dev The required per-raffle draw deposit is `currentDrawDeposit() = max(drawFee, requiredDrawBalance())`,
+    /// @dev Verifies the VRF lane is available (`_requireVRFLaneAvailable`) before collecting any funds.
+    ///      The required per-raffle draw deposit is `currentDrawDeposit() = max(drawFee, requiredDrawBalance())`,
     ///      snapshotted in `drawFeePaid` for accounting.
     ///      For BNB prizes, msg.value must equal `prizeAmount + currentDrawDeposit()`.
     ///      For allowlisted ERC-20 prizes, msg.value must equal `currentDrawDeposit()` and exact tokens are pulled.
@@ -496,6 +498,7 @@ contract YellowSlot is ReentrancyGuard {
         if (endTime <= block.timestamp || endTime > block.timestamp + MAX_DURATION) revert InvalidEndTime();
         if (maxEntrants == 0 || maxEntrants > MAX_ENTRANTS) revert InvalidMaxEntrants();
         if (termsHash == bytes32(0)) revert InvalidTermsHash();
+        _requireVRFLaneAvailable();
 
         uint256 deposit = currentDrawDeposit();
 
@@ -556,8 +559,9 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Trigger Chainlink VRF v2.5 randomness request for an ended raffle with >= 1 entrant.
     /// @dev Permissionless and never blocked by pause. Verifies the coordinator proving key, config bounds,
     ///      and that the raffle's VRF subscription holds at least `requiredDrawBalance()` in native BNB
-    ///      (transaction-independent worst-case quote). If unavailable or underfunded, reverts and leaves
-    ///      the raffle `Open` (eligible for `topUpDraw` or `refundUndrawn` after `DRAW_GRACE`).
+    ///      (transaction-independent admission estimate / worst-case at the lane max gas price). If unavailable
+    ///      or underfunded, reverts and leaves the raffle `Open` (eligible for `topUpDraw` or `refundUndrawn`
+    ///      after `DRAW_GRACE`).
     /// @param id Raffle ID.
     /// @return requestId VRF request ID returned by the coordinator.
     function requestDraw(uint256 id) external nonReentrant returns (uint256 requestId) {
@@ -978,14 +982,21 @@ contract YellowSlot is ReentrancyGuard {
         return keccak256(abi.encode(block.chainid, address(this), id, labelhash));
     }
 
-    /// @notice Returns the transaction-independent worst-case native BNB balance required for one VRF fulfillment
-    ///         on the configured gas lane, using live coordinator proving-key `maxGas` and `s_config()` billing fields.
-    /// @dev Hard upper bound on `VRFCoordinatorV2_5._calculatePaymentAmountNative`: the coordinator reverts
-    ///      fulfillment with `GasPriceExceeded` if gas price exceeds `s_provingKeys(vrfKeyHash).maxGas`.
+    /// @notice Returns the transaction-independent admission estimate / worst-case at the lane max gas price
+    ///         required in native BNB for one VRF fulfillment on the configured gas lane.
+    /// @dev Computed from live coordinator inputs:
+    ///      - `s_provingKeys(vrfKeyHash).maxGas` (lane max gas price)
+    ///      - `s_config().gasAfterPaymentCalculation`
+    ///      - `s_config().nativePremiumPercentage`
+    ///      - `s_config().fulfillmentFlatFeeNativePPM`
+    ///      combined with `VRF_VERIFICATION_GAS` (175,000) and `callbackGasLimit`.
+    ///      This is an admission estimate, not an immutable billing guarantee: the coordinator meters actual
+    ///      fulfillment gas and reads `s_config()` at fulfillment time, so extra top-up via `topUpDraw(id)`
+    ///      may be needed if coordinator config changes after creation or request (or after a billed failure).
     ///      All arithmetic is performed in `uint256`; given `uint32` gas limits, `uint64` `laneMaxGas`,
     ///      `uint8` `nativePremiumPercentage` (<= 255), and `uint32` `fulfillmentFlatFeeNativePPM`, the maximum
     ///      intermediate product is < 2^110 and cannot overflow `uint256`.
-    /// @return required Worst-case native BNB balance in wei for one fulfillment.
+    /// @return required Admission estimate in wei for one fulfillment at the lane max gas price.
     function requiredDrawBalance() public view returns (uint256 required) {
         (, uint64 laneMaxGas) = vrfCoordinator.s_provingKeys(vrfKeyHash);
         (

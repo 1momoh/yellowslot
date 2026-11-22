@@ -1347,8 +1347,10 @@ contract YellowSlotTest is Test {
     // -------------------------------------------------------------------------
 
     function test_RequiredDrawBalanceCurrentDepositAndFundingStatus() public {
-        // Low lane (10 gwei, zero config overhead): quote = (150_000 + 200_000) * 10 gwei = 0.0035 ether < DRAW_FEE (0.005 ether)
+        // Low lane (10 gwei, zero config overhead): quote = (175_000 + 200_000) * 10 gwei = 0.00375 ether < DRAW_FEE (0.005 ether)
+        assertEq(ys.VRF_VERIFICATION_GAS(), 175_000);
         uint256 lowQuote = (ys.VRF_VERIFICATION_GAS() + uint256(CALLBACK_GAS_LIMIT)) * 10 gwei;
+        assertEq(lowQuote, 0.00375 ether);
         assertEq(ys.requiredDrawBalance(), lowQuote);
         assertEq(ys.currentDrawDeposit(), DRAW_FEE);
 
@@ -1358,15 +1360,23 @@ contract YellowSlotTest is Test {
         vm.expectRevert(YellowSlot.RaffleNotFound.selector);
         ys.drawFundingStatus(999);
 
-        // Raise to BSC mainnet-like 200 gwei lane + 60% premium + 37_185 after-payment gas + 500 ppm flat fee
+        // BSC Mainnet live config: 200 gwei lane, gasAfterPaymentCalculation=48_500, premium=60%, flat=0, callback=200k
         vrfCoordinator.setProvingKey(KEY_HASH, true, 200 gwei);
-        vrfCoordinator.setMockBillingConfig(37_185, 500, 60);
+        vrfCoordinator.setMockBillingConfig(48_500, 0, 60);
 
         uint256 expectedMainnetQuote =
-            ((ys.VRF_VERIFICATION_GAS() + uint256(CALLBACK_GAS_LIMIT) + 37_185) * 200 gwei * 160) / 100 + 0.0005 ether;
+            ((ys.VRF_VERIFICATION_GAS() + uint256(CALLBACK_GAS_LIMIT) + 48_500) * 200 gwei * 160) / 100;
+        assertEq(expectedMainnetQuote, 0.13552 ether);
         assertEq(ys.requiredDrawBalance(), expectedMainnetQuote);
         assertEq(ys.currentDrawDeposit(), expectedMainnetQuote);
         assertGt(expectedMainnetQuote, DRAW_FEE);
+
+        // BSC Testnet live config check: 50 gwei lane, gasAfterPaymentCalculation=48_500, premium=60%, flat=0
+        vrfCoordinator.setProvingKey(KEY_HASH, true, 50 gwei);
+        assertEq(ys.requiredDrawBalance(), 0.03388 ether);
+
+        // Restore mainnet 200 gwei config for creation checks
+        vrfCoordinator.setProvingKey(KEY_HASH, true, 200 gwei);
 
         uint64 endTime = uint64(block.timestamp + 1 hours);
 
@@ -1400,7 +1410,7 @@ contract YellowSlotTest is Test {
     }
 
     function test_RequestDrawInsufficientBalanceStaysOpenThenTopUpSucceeds() public {
-        // Create two raffles while quote (0.0035 ether) < DRAW_FEE (0.005 ether)
+        // Create two raffles while quote (0.00375 ether) < DRAW_FEE (0.005 ether)
         uint64 endTime = uint64(vm.getBlockTimestamp() + 1 hours);
         vm.startPrank(creator);
         uint256 id1 = ys.createRaffle{value: 1 ether + DRAW_FEE}(address(0), 1 ether, endTime, 10, TERMS_HASH);
@@ -1466,7 +1476,7 @@ contract YellowSlotTest is Test {
     }
 
     function test_RerequestDrawUsesQuoteNotOriginalDeposit() public {
-        // Set drawFee much higher than requiredDrawBalance() (0.0035 ether at 10 gwei lane)
+        // Set drawFee much higher than requiredDrawBalance() (0.00375 ether at 10 gwei lane)
         uint256 highFee = 0.05 ether;
         vm.prank(operator);
         ys.setDrawFee(highFee);
@@ -1491,7 +1501,7 @@ contract YellowSlotTest is Test {
         );
 
         // Case 1 (YS4-02): subscription balance was billed down below original drawFeePaid (0.05 ether),
-        // but still equals requiredDrawBalance() (0.0035 ether) -> rerequestDraw MUST succeed without top-up!
+        // but still equals requiredDrawBalance() (0.00375 ether) -> rerequestDraw MUST succeed without top-up!
         uint256 quote = ys.requiredDrawBalance();
         assertLt(quote, highFee);
 
@@ -1613,5 +1623,61 @@ contract YellowSlotTest is Test {
         vrfCoordinator.setProvingKey(KEY_HASH, true, 100 gwei);
         vm.expectRevert(YellowSlot.RaffleNotDrawing.selector);
         ys.rerequestDraw(id1);
+    }
+
+    // -------------------------------------------------------------------------
+    // YS5-01: createRaffle Rejects Unavailable VRF Lane Before Collecting Funds
+    // -------------------------------------------------------------------------
+
+    function test_CreateRaffleRevertsVRFLaneUnavailableBeforeCollectingFunds() public {
+        uint64 endTime = uint64(block.timestamp + 1 hours);
+        uint256 deposit = ys.currentDrawDeposit();
+        uint256 creatorBnbBefore = creator.balance;
+        uint256 creatorUsdtBefore = usdt.balanceOf(creator);
+
+        vm.prank(creator);
+        usdt.approve(address(ys), 100 ether);
+
+        // 1. Proving key deregistered
+        vrfCoordinator.setProvingKey(KEY_HASH, false, 0);
+
+        vm.startPrank(creator);
+        vm.expectRevert(YellowSlot.VRFLaneUnavailable.selector);
+        ys.createRaffle{value: 1 ether + deposit}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+
+        // Even with wrong msg.value, lane check runs before fund checks / token pull
+        vm.expectRevert(YellowSlot.VRFLaneUnavailable.selector);
+        ys.createRaffle{value: 0}(address(usdt), 100 ether, endTime, 10, TERMS_HASH);
+        vm.stopPrank();
+
+        assertEq(creator.balance, creatorBnbBefore);
+        assertEq(usdt.balanceOf(creator), creatorUsdtBefore);
+        assertEq(ys.nextRaffleId(), 1);
+
+        // 2. minimumRequestConfirmations raised above requestConfirmations (3)
+        vrfCoordinator.setProvingKey(KEY_HASH, true, 10 gwei);
+        vrfCoordinator.setMockConfig(5, 2_500_000);
+
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.VRFLaneUnavailable.selector);
+        ys.createRaffle{value: deposit}(address(usdt), 100 ether, endTime, 10, TERMS_HASH);
+        assertEq(usdt.balanceOf(creator), creatorUsdtBefore);
+        assertEq(ys.nextRaffleId(), 1);
+
+        // 3. maxGasLimit lowered below callbackGasLimit (200_000)
+        vrfCoordinator.setMockConfig(3, 100_000);
+
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.VRFLaneUnavailable.selector);
+        ys.createRaffle{value: 1 ether + deposit}(address(0), 1 ether, endTime, 10, TERMS_HASH);
+        assertEq(creator.balance, creatorBnbBefore);
+        assertEq(ys.nextRaffleId(), 1);
+
+        // 4. Restoring compatible config allows creation to succeed
+        vrfCoordinator.setMockConfig(3, 2_500_000);
+        vm.prank(creator);
+        uint256 id = ys.createRaffle{value: deposit}(address(usdt), 100 ether, endTime, 10, TERMS_HASH);
+        assertEq(id, 1);
+        assertEq(usdt.balanceOf(creator), creatorUsdtBefore - 100 ether);
     }
 }

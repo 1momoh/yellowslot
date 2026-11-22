@@ -238,9 +238,13 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
         vm.prank(alice);
         ys.enterRaffle(id);
 
-        // Deregister proving key
+        // Deregister proving key -> both createRaffle (YS5-01) and requestDraw revert VRFLaneUnavailable
         vm.prank(vrfOwner);
         realVrf.deregisterProvingKey(pubKey);
+
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.VRFLaneUnavailable.selector);
+        ys.createRaffle{value: 1 ether + deposit}(address(0), 1 ether, uint64(block.timestamp + 2 hours), 10, TERMS_HASH);
 
         vm.warp(endTime);
         vm.expectRevert(YellowSlot.VRFLaneUnavailable.selector);
@@ -253,6 +257,10 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
         realVrf.setConfig(5, 2_500_000, 3600, 37_185, 0.01 ether, 500, 100, 10, 10);
         vm.stopPrank();
 
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.VRFLaneUnavailable.selector);
+        ys.createRaffle{value: 1 ether + deposit}(address(0), 1 ether, uint64(block.timestamp + 2 hours), 10, TERMS_HASH);
+
         vm.expectRevert(YellowSlot.VRFLaneUnavailable.selector);
         ys.requestDraw(id);
         assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Open));
@@ -260,6 +268,10 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
         // Lower maxGasLimit below YellowSlot's callbackGasLimit (200_000)
         vm.prank(vrfOwner);
         realVrf.setConfig(3, 100_000, 3600, 37_185, 0.01 ether, 500, 100, 10, 10);
+
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.VRFLaneUnavailable.selector);
+        ys.createRaffle{value: 1 ether + deposit}(address(0), 1 ether, uint64(block.timestamp + 2 hours), 10, TERMS_HASH);
 
         vm.expectRevert(YellowSlot.VRFLaneUnavailable.selector);
         ys.requestDraw(id);
@@ -365,38 +377,40 @@ contract YellowSlotRealCoordinatorIntegrationTest is Test {
         vm.prank(alice);
         ys.enterRaffle(id);
 
-        // Model BSC Mainnet 200 gwei lane (maxGas = 200 gwei, nativePremiumPercentage = 60):
-        // (a) Baseline with gasAfterPaymentCalculation = 0, flatFeeNativePPM = 0
+        // Model live BSC Testnet (50 gwei) and BSC Mainnet (200 gwei):
+        // gasAfterPaymentCalculation = 48_500, nativePremiumPercentage = 60, fulfillmentFlatFeeNativePPM = 0, callback = 200k
+        vm.startPrank(vrfOwner);
+        realVrf.deregisterProvingKey(pubKey);
+        realVrf.registerProvingKey(pubKey, 50 gwei);
+        realVrf.setConfig(3, 2_500_000, 3600, 48_500, 0.01 ether, 0, 0, 60, 10);
+        vm.stopPrank();
+        uint256 testnetLiveQuote = ys.requiredDrawBalance();
+        assertEq(testnetLiveQuote, 0.03388 ether);
+        console2.log(
+            "BSC Testnet 50gwei quote (200k callback, 48500 after-payment gas, 60% premium, 0 flat fee) [wei]:",
+            testnetLiveQuote
+        );
+
         vm.startPrank(vrfOwner);
         realVrf.deregisterProvingKey(pubKey);
         realVrf.registerProvingKey(pubKey, 200 gwei);
-        realVrf.setConfig(3, 2_500_000, 3600, 0, 0.01 ether, 0, 0, 60, 10);
         vm.stopPrank();
-        uint256 mainnetBaselineQuote = ys.requiredDrawBalance();
+        uint256 mainnetLiveQuote = ys.requiredDrawBalance();
+        uint256 expectedMainnetLive =
+            ((ys.VRF_VERIFICATION_GAS() + uint256(CALLBACK_GAS_LIMIT) + 48_500) * 200 gwei * 160) / 100;
+        assertEq(mainnetLiveQuote, expectedMainnetLive);
+        assertEq(mainnetLiveQuote, 0.13552 ether);
         console2.log(
-            "BSC Mainnet 200gwei quote (200k callback, 60% premium, 0 after-payment gas, 0 flat fee) [wei]:",
-            mainnetBaselineQuote
+            "BSC Mainnet 200gwei quote (200k callback, 48500 after-payment gas, 60% premium, 0 flat fee) [wei]:",
+            mainnetLiveQuote
         );
-
-        // (b) Realistic assumption with gasAfterPaymentCalculation = 37_185, flatFeeNativePPM = 500 (0.0005 BNB)
-        vm.prank(vrfOwner);
-        realVrf.setConfig(3, 2_500_000, 3600, 37_185, 0.01 ether, 500, 100, 60, 10);
-        uint256 mainnetModeledQuote = ys.requiredDrawBalance();
-        console2.log(
-            "BSC Mainnet 200gwei quote (200k callback, 60% premium, 37185 after-payment gas, 500ppm flat fee) [wei]:",
-            mainnetModeledQuote
-        );
-
-        uint256 expectedMainnetModeled =
-            ((ys.VRF_VERIFICATION_GAS() + uint256(CALLBACK_GAS_LIMIT) + 37_185) * 200 gwei * 160) / 100 + 0.0005 ether;
-        assertEq(mainnetModeledQuote, expectedMainnetModeled);
 
         // Raffle was created at 100 gwei quote, so under the 200 gwei config it is now underfunded
         vm.warp(endTime);
         vm.txGasPrice(0); // transaction-independent: even 0 gas price cannot bypass the lane quote
 
         (uint256 required, uint256 available) = ys.drawFundingStatus(id);
-        assertEq(required, mainnetModeledQuote);
+        assertEq(required, mainnetLiveQuote);
         assertEq(available, expected100Gwei);
         assertGt(required, available);
 
