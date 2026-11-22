@@ -1,0 +1,9 @@
+.env
+.env.*
+out/
+cache/
+broadcast/*/31337/
+node_modules/
+contracts/out/
+contracts/cache/
+*.log
