@@ -2,7 +2,7 @@ import Link from "next/link";
 
 export default function NotFoundPage() {
   return (
-    <div style={{ maxWidth: 680 }}>
+    <div style={{ maxWidth: 680, width: "100%", marginInline: "auto" }}>
       <div className="ticket-frame">
         <article className="ticket-card ticket-card-raffle">
           <div className="ticket-card-main">

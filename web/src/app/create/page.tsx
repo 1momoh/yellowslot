@@ -791,7 +791,7 @@ export default function CreatePage() {
   const estimatedEndTime = validDuration ? chainBaseSec + parsedHours * 3600 : chainBaseSec + 86400;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 24, maxWidth: 680 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 24, maxWidth: 680, width: "100%", marginInline: "auto" }}>
       <div>
         <h1 className="display page-title">Create a drop</h1>
         <p className="muted prose" style={{ margin: "6px 0 0", fontSize: 15 }}>
