@@ -44,6 +44,7 @@ Raffles are free to enter. If the draw is missed, the prize goes back to the cre
 
 ## Creator powers
 
+- **Agent ID required**: Only Agent ID holders (`registry.balanceOf(msg.sender) > 0`) can call `createRaffle` or `createSlotDrop`; non-holders revert with `CreatorNotAgentIdHolder()` before any funds are taken or state is changed.
 - **Slot proceeds**: Receives paid slot-drop proceeds into their own pooled `_credits[creator][payToken]` balance.
 - **`closeSlotDrop(uint256 id)`** (`creator` only): Closes a slot drop early to stop further claims. Existing claims, receipts, and already-collected proceeds are unaffected.
 - **No mid-flight raffle control**: Once a raffle is created, its creator cannot cancel it early, edit its rules or deadline, pick the winner, or take the escrowed prize/bounty back except via the documented permissionless paths (`refundEmpty` when 0 entrants after `endTime`, or `voidRaffle` if a committed raffle's reveal window expires without a draw). Raffles with entrants cannot be voided while uncommitted.

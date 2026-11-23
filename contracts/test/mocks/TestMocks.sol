@@ -36,6 +36,22 @@ contract MockERC20 is ERC20 {
     }
 }
 
+/// @notice ERC-20 mock whose `transferFrom` always reverts with a distinct custom error.
+/// @dev Used to prove the creator Agent ID gate runs before any token pull in `createRaffle`.
+contract RevertingTransferFromERC20 is ERC20 {
+    error TransferFromBlocked();
+
+    constructor() ERC20("Reverting TransferFrom", "RVT") {}
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    function transferFrom(address, address, uint256) public pure override returns (bool) {
+        revert TransferFromBlocked();
+    }
+}
+
 /// @notice Fee-on-transfer ERC-20 mock (deducts 5% on transfers) to verify balance-delta rejection.
 contract FeeOnTransferERC20 is ERC20 {
     uint256 public constant FEE_BPS = 500; // 5%

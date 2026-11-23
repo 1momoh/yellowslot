@@ -6,7 +6,7 @@ YellowSlot is an independent open-source project built for the Binance Agent ID 
 
 ## How Binance Agent ID Is Used
 
-- **On-chain membership gate**: `enterRaffle(id)` and `claimSlot(id)` require `registry.balanceOf(msg.sender) > 0` against the soulbound SPACE ID Agent ID ERC-721 contract (`0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F` on BSC Mainnet; `MockAgentRegistry` on BSC Testnet).
+- **On-chain membership gate**: `createRaffle`, `createSlotDrop`, `enterRaffle(id)`, and `claimSlot(id)` require `registry.balanceOf(msg.sender) > 0` against the soulbound SPACE ID Agent ID ERC-721 contract (`0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F` on BSC Mainnet; `MockAgentRegistry` on BSC Testnet).
 - **One entry/claim per Agent ID wallet**: Deduplication uses the address-derived key `bytes32(uint256(uint160(msg.sender)))`. Display names (`handleOf`) are never called on-chain and are resolved off-chain only.
 - **Agent-first create & enter via `baw` CLI**: Both `/create` and drop pages generate two-step `baw contract-call preview` -> explicit user confirmation -> `baw contract-call execute` commands (with exact-amount ERC-20 `approve` steps when applicable). Binance Wallet is available as a secondary browser option.
 - **Agent-native endpoints**:

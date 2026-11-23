@@ -7,6 +7,7 @@ import {MockAgentRegistry} from "../src/mocks/MockAgentRegistry.sol";
 import {
     MockBlockHistory,
     MockERC20,
+    RevertingTransferFromERC20,
     FeeOnTransferERC20,
     ToggleOutboundFeeERC20,
     RevertingReceiver,
@@ -61,6 +62,7 @@ contract YellowSlotTest is Test {
             EIP2935_HISTORY
         );
 
+        registry.mintTo("creator", creator);
         registry.mintTo("alice", alice);
         registry.mintTo("bob", bob);
         registry.mintTo("charlie", charlie);
@@ -326,6 +328,7 @@ contract YellowSlotTest is Test {
         ConfigurableAgentRegistry cfgReg = new ConfigurableAgentRegistry();
         YellowSlot customYs = new YellowSlot(address(cfgReg), operator, new address[](0), COMMIT_DELAY, EIP2935_HISTORY);
 
+        cfgReg.setBalance(creator, 1);
         cfgReg.setHandle(alice, "alice");
         cfgReg.setBalance(alice, 0);
 
@@ -342,6 +345,7 @@ contract YellowSlotTest is Test {
     function test_RegistryReturningMalformedDataForNonBalanceOfCannotBlockEntry() public {
         MalformedExtraCallsRegistry malReg = new MalformedExtraCallsRegistry();
         YellowSlot customYs = new YellowSlot(address(malReg), operator, new address[](0), COMMIT_DELAY, EIP2935_HISTORY);
+        malReg.setBalance(creator, 1);
         malReg.setBalance(alice, 1);
 
         vm.prank(creator);
@@ -775,6 +779,7 @@ contract YellowSlotTest is Test {
 
     function test_VoidGasBurningCreatorCreditsCleanly() public {
         GasBurnerReceiver burnCreator = new GasBurnerReceiver();
+        registry.mintTo("burncreator", address(burnCreator));
         vm.deal(address(burnCreator), 5 ether);
 
         uint64 endTime = uint64(block.timestamp + 1 hours);
@@ -921,6 +926,7 @@ contract YellowSlotTest is Test {
     function test_VoidFallbackAcrossBothERC20AndNativeLegsEmitsReturnCredited() public {
         ToggleOutboundFeeERC20 toggleToken = new ToggleOutboundFeeERC20();
         RevertingReceiver revCreator = new RevertingReceiver();
+        registry.mintTo("revcreator1", address(revCreator));
         vm.deal(address(revCreator), 2 ether);
         toggleToken.mint(address(revCreator), 200 ether);
 
@@ -1020,6 +1026,7 @@ contract YellowSlotTest is Test {
 
     function test_RefundEmptyReturnsPrizeAndBountyWithCreditFallbackAndEvent() public {
         RevertingReceiver revCreator = new RevertingReceiver();
+        registry.mintTo("revcreator2", address(revCreator));
         vm.deal(address(revCreator), 5 ether);
 
         uint64 endTime = uint64(block.timestamp + 1 hours);
@@ -1461,5 +1468,154 @@ contract YellowSlotTest is Test {
         vm.stopPrank();
         assertEq(creator.balance, creatorBnbBefore + 0.1 ether);
         assertEq(usdt.balanceOf(creator), creatorUsdtBefore + 10 ether);
+    }
+
+    // -------------------------------------------------------------------------
+    // Creator Agent ID Gating
+    // -------------------------------------------------------------------------
+
+    function test_CreatorNotAgentIdHolderRevertsCreateRaffleNativeAndERC20NoFundsTaken() public {
+        uint64 endTime = uint64(block.timestamp + 1 hours);
+        usdt.mint(nonHolder, 500 ether);
+
+        uint256 nonHolderBnbBefore = nonHolder.balance;
+        uint256 contractBnbBefore = address(ys).balance;
+        uint256 nonHolderUsdtBefore = usdt.balanceOf(nonHolder);
+        uint256 contractUsdtBefore = usdt.balanceOf(address(ys));
+
+        // Native BNB raffle rejected before taking funds or mutating state
+        vm.prank(nonHolder);
+        vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
+        ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
+            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        );
+
+        assertEq(nonHolder.balance, nonHolderBnbBefore);
+        assertEq(address(ys).balance, contractBnbBefore);
+        assertEq(ys.raffleCount(), 0);
+
+        // ERC-20 raffle rejected before pulling tokens or taking bounty
+        vm.startPrank(nonHolder);
+        usdt.approve(address(ys), 100 ether);
+        vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
+        ys.createRaffle{value: DEFAULT_BOUNTY}(
+            address(usdt), 100 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        );
+        vm.stopPrank();
+
+        assertEq(nonHolder.balance, nonHolderBnbBefore);
+        assertEq(address(ys).balance, contractBnbBefore);
+        assertEq(usdt.balanceOf(nonHolder), nonHolderUsdtBefore);
+        assertEq(usdt.balanceOf(address(ys)), contractUsdtBefore);
+        assertEq(ys.raffleCount(), 0);
+    }
+
+    function test_CreatorNotAgentIdHolderPrecedesERC20TransferFrom() public {
+        RevertingTransferFromERC20 revertToken = new RevertingTransferFromERC20();
+        vm.prank(operator);
+        ys.setTokenAllowed(address(revertToken), true);
+
+        revertToken.mint(creator, 500 ether);
+        revertToken.mint(nonHolder, 500 ether);
+        uint64 endTime = uint64(block.timestamp + 1 hours);
+
+        // Sanity check: an eligible creator reaches transferFrom and hits its distinct error
+        vm.startPrank(creator);
+        revertToken.approve(address(ys), 100 ether);
+        vm.expectRevert(RevertingTransferFromERC20.TransferFromBlocked.selector);
+        ys.createRaffle{value: DEFAULT_BOUNTY}(
+            address(revertToken), 100 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        );
+        vm.stopPrank();
+
+        // Non-holder must fail on CreatorNotAgentIdHolder before transferFrom is ever called
+        uint256 nonHolderBnbBefore = nonHolder.balance;
+        uint256 contractBnbBefore = address(ys).balance;
+        vm.startPrank(nonHolder);
+        revertToken.approve(address(ys), 100 ether);
+        vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
+        ys.createRaffle{value: DEFAULT_BOUNTY}(
+            address(revertToken), 100 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        );
+        vm.stopPrank();
+
+        assertEq(nonHolder.balance, nonHolderBnbBefore);
+        assertEq(address(ys).balance, contractBnbBefore);
+        assertEq(revertToken.balanceOf(nonHolder), 500 ether);
+        assertEq(revertToken.balanceOf(address(ys)), 0);
+        assertEq(ys.raffleCount(), 0);
+    }
+
+    function test_CreatorNotAgentIdHolderRevertsCreateSlotDrop() public {
+        uint64 endTime = uint64(block.timestamp + 1 hours);
+
+        // Free slot drop
+        vm.prank(nonHolder);
+        vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
+        ys.createSlotDrop(address(0), 0, 5, endTime, TERMS_HASH);
+
+        // Paid BNB slot drop
+        vm.prank(nonHolder);
+        vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
+        ys.createSlotDrop(address(0), 0.1 ether, 5, endTime, TERMS_HASH);
+
+        // Paid ERC-20 slot drop
+        vm.prank(nonHolder);
+        vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
+        ys.createSlotDrop(address(usdt), 10 ether, 5, endTime, TERMS_HASH);
+
+        assertEq(ys.slotDropCount(), 0);
+    }
+
+    function test_CreatorAgentIdHolderCreatesOk() public {
+        uint64 endTime = uint64(block.timestamp + 1 hours);
+
+        vm.prank(creator);
+        uint256 raffleId = ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
+            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        );
+        assertEq(raffleId, 1);
+        assertEq(ys.getRaffle(raffleId).creator, creator);
+
+        vm.prank(creator);
+        uint256 slotId = ys.createSlotDrop(address(0), 0, 5, endTime, TERMS_HASH);
+        assertEq(slotId, 1);
+        assertEq(ys.getSlotDrop(slotId).creator, creator);
+    }
+
+    function test_CreatorRevokedAgentIdCannotCreate() public {
+        ConfigurableAgentRegistry cfgReg = new ConfigurableAgentRegistry();
+        YellowSlot customYs = new YellowSlot(address(cfgReg), operator, new address[](0), COMMIT_DELAY, EIP2935_HISTORY);
+        uint64 endTime = uint64(block.timestamp + 1 hours);
+
+        // Holder creates ok
+        cfgReg.setBalance(creator, 1);
+        vm.startPrank(creator);
+        uint256 rId = customYs.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
+            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        );
+        uint256 sId = customYs.createSlotDrop(address(0), 0, 5, endTime, TERMS_HASH);
+        vm.stopPrank();
+        assertEq(rId, 1);
+        assertEq(sId, 1);
+
+        // Registration removed -> cannot create raffle or slot drop, no funds taken
+        cfgReg.setBalance(creator, 0);
+        uint256 creatorBnbBefore = creator.balance;
+        uint256 contractBnbBefore = address(customYs).balance;
+
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
+        customYs.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
+            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        );
+        assertEq(creator.balance, creatorBnbBefore);
+        assertEq(address(customYs).balance, contractBnbBefore);
+        assertEq(customYs.raffleCount(), 1);
+
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
+        customYs.createSlotDrop(address(0), 0, 5, endTime, TERMS_HASH);
+        assertEq(customYs.slotDropCount(), 1);
     }
 }

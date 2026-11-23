@@ -1639,6 +1639,11 @@ export const YELLOW_SLOT_ABI = [
   },
   {
     "type": "error",
+    "name": "CreatorNotAgentIdHolder",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "DrawBountyTooHigh",
     "inputs": []
   },

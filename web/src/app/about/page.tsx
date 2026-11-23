@@ -110,6 +110,10 @@ export default function AboutPage() {
               Creator powers
             </h2>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+              Creators must hold an Agent ID (<code>balanceOf &gt; 0</code> on the Agent ID
+              registry) to create a raffle or spot drop.
+            </p>
+            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
               Creators receive paid spot proceeds into their own withdrawable balance and can close
               their spot drop early without affecting existing claims or receipts.
             </p>
@@ -195,7 +199,7 @@ export default function AboutPage() {
                 <div>YellowSlot: {ACTIVE_CHAIN.yellowSlotAddress}</div>
                 <div>Registry: {ACTIVE_CHAIN.registryAddress}</div>
                 <div>Block history (EIP-2935): {EIP2935_HISTORY_ADDRESS}</div>
-                <div>Gate: registry.balanceOf(account) &gt; 0 (one entry/claim per wallet)</div>
+                <div>Gate: registry.balanceOf(account) &gt; 0 (creators and entrants; one entry/claim per wallet)</div>
                 <div>Operator: setPaused, setTokenAllowed (immutable address)</div>
                 <div>Creator: closeSlotDrop</div>
               </div>

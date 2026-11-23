@@ -1,6 +1,20 @@
 # YellowSlot deployments
 
-## BSC testnet (chain 97), 23 Nov 2026 — CURRENT (future-block draw, no VRF)
+## BSC testnet (chain 97), 23 Nov 2026 (afternoon): CURRENT (creator Agent ID gate + future-block draw)
+- YellowSlot: 0xCE04878aB534702b78937F04cCC17AF0B709Ffd0 (tx 0xf14da7350f58b1d02428dc1f4111fbc73a24082fecc06a7bb288d2aedf76fac0, block 144404325, 3,476,538 gas)
+- MockAgentRegistry: 0x9fB7794978a72f0F4E21041b11dB07b793d0e217 (tx 0x07cbeadf6912dc6b8a25f75cd9c3845d9343915e26aaac0c54d5dea199d16a23, block 144404318)
+- Same constructor settings as below (operator = testnet deployer, commit delay 20, EIP-2935 history). Keeper on the VPS points here.
+- Creators and entrants both need balanceOf > 0 on the registry (CreatorNotAgentIdHolder / NotAgentIdHolder).
+
+### Creator gate check + end-to-end raffle #1
+- Non-holder createRaffle (deployer before registering) reverted on-chain with CreatorNotAgentIdHolder (0x1032c984): 0xea4e938f1d6504bfc725ff5ad58df645d77a57876a3c59b226e27603590d4856; createSlotDrop simulation reverts with the same error.
+- Register ysentrant1: 0x0a2f253998383380a8e5292f50f9ead2550695f8035bc05155fe8d2a13e74aad; register yscreator1 (deployer): 0xfc7e62620d08eed3f6d1b3f43f91bb1b9351efe8e6aa2c24f137a7a10cba74a1
+- createRaffle by holder (0.001 tBNB + 0.0005 bounty, 1 entrant): 0x316489e64fe08a30b62d90569d6b0c777262ab340ecdcb597eb8b511c5ea464a
+- enterRaffle by ysentrant1: 0x5f27b725fe42898bd3a7c276f1bab5b7ab95fd0125619a3f5d034b5f336b6fea
+- Keeper closeAndCommit: 0x1170f9183697fd42819bfb9ea1781c7d0c1c2388ca61d2685687cca5edf05bfc (31,415 gas)
+- Keeper draw: 0x5b8dd4e86ced7a9a1f46a706786e84358b0ebb0459bc10c9681fc28a45a89055 (132,617 gas): prize to ysentrant1, bounty to keeper; /api/proof/1 verified.
+
+## BSC testnet (chain 97), 23 Nov 2026 (superseded: no creator gate)
 - YellowSlot: 0x2a999286Aa06C25A9015a9F9376c854597Febb80 (tx 0x1289428a8f93fa7df2ba3012c0499c65a6f6af07680f10b1b5e6e178058e91a1, block 144380157, 3,436,800 gas)
 - MockAgentRegistry (testnet stand-in for the mainnet Agent ID registry; balanceOf > 0 check): 0xeff73691138145eb621c8Df309bF8C0Aff69ba1b (tx 0x11dd45cb4a27754bffe6a1a0897efda6f4232b03ca527f050e050c285e67e837, block 144380146)
 - Constructor: registry above, operator 0x1bc4e14b400058000534b27e7952DfA0989205eD (testnet deployer), no initial tokens, commit delay 20 blocks, EIP-2935 history 0x0000F90827F1C53a10cb7A02335B175320002935 (reveal window 7,800 blocks). Live check: history(head-300) == RPC block hash.

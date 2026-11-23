@@ -319,6 +319,7 @@ contract YellowSlot is ReentrancyGuard {
     error TokenTransferFailed();
     error UnexpectedTokenBalanceDelta();
     error NotAgentIdHolder();
+    error CreatorNotAgentIdHolder();
     error AlreadyEntered();
     error AlreadyClaimed();
     error RaffleNotFound();
@@ -435,7 +436,8 @@ contract YellowSlot is ReentrancyGuard {
     // -------------------------------------------------------------------------
 
     /// @notice Create a new Agent ID-gated raffle and escrow its prize plus mandatory native BNB draw bounty.
-    /// @dev For BNB prizes, msg.value must equal `prizeAmount + drawBounty`.
+    /// @dev Caller must hold an Agent ID (`registry.balanceOf(msg.sender) > 0`), checked before taking funds or mutating state.
+    ///      For BNB prizes, msg.value must equal `prizeAmount + drawBounty`.
     ///      For allowlisted ERC-20 prizes, msg.value must equal `drawBounty` and exact tokens are pulled.
     ///      `drawBounty` must be between `MIN_DRAW_BOUNTY` (0.0005 BNB) and `MAX_DRAW_BOUNTY` (0.05 BNB).
     /// @param prizeToken Prize token address, or address(0) for native BNB.
@@ -453,6 +455,8 @@ contract YellowSlot is ReentrancyGuard {
         bytes32 termsHash,
         uint256 drawBounty
     ) external payable nonReentrant whenNotPaused returns (uint256 id) {
+        _requireCreatorAgentId(msg.sender);
+
         if (prizeAmount == 0) revert InvalidAmount();
         if (drawBounty < MIN_DRAW_BOUNTY) revert DrawBountyTooLow();
         if (drawBounty > MAX_DRAW_BOUNTY) revert DrawBountyTooHigh();
@@ -652,6 +656,7 @@ contract YellowSlot is ReentrancyGuard {
     // -------------------------------------------------------------------------
 
     /// @notice Create a new Agent ID-gated FCFS slot drop (free allowlist or paid in BNB / allowlisted token).
+    /// @dev Caller must hold an Agent ID (`registry.balanceOf(msg.sender) > 0`), checked before mutating state.
     /// @param payToken Payment token address (must be address(0) when price == 0 or for native BNB).
     /// @param price Price per slot (0 for free allowlist/beta).
     /// @param maxSlots Maximum slots available (1..MAX_SLOTS).
@@ -665,6 +670,8 @@ contract YellowSlot is ReentrancyGuard {
         uint64 endTime,
         bytes32 termsHash
     ) external whenNotPaused returns (uint256 id) {
+        _requireCreatorAgentId(msg.sender);
+
         if (price == 0) {
             if (payToken != NATIVE_TOKEN) revert InvalidPayToken();
         } else if (payToken != NATIVE_TOKEN) {
@@ -958,6 +965,11 @@ contract YellowSlot is ReentrancyGuard {
         }
 
         emit Withdrawn(account, recipient, token, amount);
+    }
+
+    /// @dev Verifies a drop creator holds a non-transferable SPACE ID Agent ID via `registry.balanceOf(account) > 0`.
+    function _requireCreatorAgentId(address account) internal view {
+        if (registry.balanceOf(account) == 0) revert CreatorNotAgentIdHolder();
     }
 
     /// @dev Verifies `account` holds a non-transferable SPACE ID Agent ID via `registry.balanceOf(account) > 0`.

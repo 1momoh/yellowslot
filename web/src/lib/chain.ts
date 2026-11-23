@@ -1043,6 +1043,24 @@ export async function checkAgentEligibility(
   };
 }
 
+export async function checkCreatorAgentId(
+  walletInput: string
+): Promise<{ validAddress: boolean; hasAgentId: boolean }> {
+  const trimmed = walletInput.trim();
+  if (!isAddress(trimmed)) {
+    return { validAddress: false, hasAgentId: false };
+  }
+  const account = getAddress(trimmed);
+  const client = getPublicClient();
+  const balance = await client.readContract({
+    address: ACTIVE_CHAIN.registryAddress,
+    abi: AGENT_REGISTRY_ABI,
+    functionName: "balanceOf",
+    args: [account],
+  });
+  return { validAddress: true, hasAgentId: balance > 0n };
+}
+
 export async function fetchNativeCredits(account: Address): Promise<bigint> {
   const client = getPublicClient();
   return client.readContract({

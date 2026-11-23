@@ -19,9 +19,22 @@ import {
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
 import { ERC20_ABI } from "@/lib/abi/erc20";
 import {
+  checkCreatorAgentId,
   fetchLatestBlockTimestamp,
   fetchNativeCredits,
 } from "@/lib/chain";
+import {
+  beginSenderLookup,
+  getSenderEligibility,
+  isSenderChecking,
+  normalizeSenderAddress,
+  pruneInactiveSenders,
+  resolveCommandSender,
+  senderKey,
+  settleSenderLookup,
+  type CreatorEligibilityMap,
+  type CreatorEligibilityStatus,
+} from "@/lib/creatorEligibility";
 import { buildRaffleTerms, buildSlotTerms, publishTerms } from "@/lib/terms";
 import {
   BAW_ERROR_HELP,
@@ -98,6 +111,11 @@ export default function CreatePage() {
   // Secondary path: Binance Wallet direct create
   const [wallet, setWallet] = useState<ConnectedWalletState | null>(null);
   const [credits, setCredits] = useState<bigint>(0n);
+  const [eligibilityBySender, setEligibilityBySender] = useState<CreatorEligibilityMap>({});
+  const eligibilityReqSeqRef = useRef(0);
+  const activeLookupTimersRef = useRef<Map<string, number>>(new Map());
+  const activeRequestIdBySenderRef = useRef<Map<string, number>>(new Map());
+  const prevActiveSendersRef = useRef<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
   const [txStatus, setTxStatus] = useState<TxStatus>("idle");
   const [txHash, setTxHash] = useState<string | null>(null);
@@ -133,6 +151,119 @@ export default function CreatePage() {
     }
     refreshCredits(wallet.account);
   }, [wallet, refreshCredits]);
+
+  // Resolve normalized senders once:
+  // - commandSender is shared by both primary eligibility lookup and BAW command generation
+  //   (blank/invalid resolves to null => unknown placeholder `<AGENT_WALLET>`).
+  // - connectedSender is checked independently for direct Binance Wallet submission.
+  const connectedSender = useMemo(
+    () => normalizeSenderAddress(wallet?.account),
+    [wallet?.account]
+  );
+  const commandSender = useMemo(
+    () => resolveCommandSender(agentWalletInput, connectedSender),
+    [agentWalletInput, connectedSender]
+  );
+
+  const runSenderLookup = useCallback((address: Address, delayMs: number) => {
+    const key = senderKey(address);
+    const existingTimer = activeLookupTimersRef.current.get(key);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      activeLookupTimersRef.current.delete(key);
+    }
+
+    const reqId = ++eligibilityReqSeqRef.current;
+    activeRequestIdBySenderRef.current.set(key, reqId);
+    setEligibilityBySender((prev) => beginSenderLookup(prev, address, reqId));
+
+    const execute = async () => {
+      activeLookupTimersRef.current.delete(key);
+      try {
+        const res = await checkCreatorAgentId(address);
+        if (activeRequestIdBySenderRef.current.get(key) !== reqId) return;
+        const nextStatus: CreatorEligibilityStatus =
+          res.validAddress && res.hasAgentId
+            ? "holder"
+            : res.validAddress
+            ? "not_holder"
+            : "unknown";
+        setEligibilityBySender((prev) => settleSenderLookup(prev, address, reqId, nextStatus));
+      } catch {
+        if (activeRequestIdBySenderRef.current.get(key) !== reqId) return;
+        setEligibilityBySender((prev) => settleSenderLookup(prev, address, reqId, "unknown"));
+      }
+    };
+
+    if (delayMs > 0) {
+      const timer = window.setTimeout(() => {
+        void execute();
+      }, delayMs);
+      activeLookupTimersRef.current.set(key, timer);
+    } else {
+      void execute();
+    }
+  }, []);
+
+  useEffect(() => {
+    const activeMap = new Map<string, Address>();
+    if (commandSender) {
+      activeMap.set(senderKey(commandSender), commandSender);
+    }
+    if (connectedSender) {
+      activeMap.set(senderKey(connectedSender), connectedSender);
+    }
+    const activeList = Array.from(activeMap.values());
+
+    // Cancel pending timers & invalidate in-flight lookups for inactive senders
+    for (const prevKey of prevActiveSendersRef.current) {
+      if (!activeMap.has(prevKey)) {
+        const timer = activeLookupTimersRef.current.get(prevKey);
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          activeLookupTimersRef.current.delete(prevKey);
+        }
+        activeRequestIdBySenderRef.current.delete(prevKey);
+      }
+    }
+
+    // Prune inactive senders so stale results cannot become active again on address switch
+    setEligibilityBySender((prev) => pruneInactiveSenders(prev, activeList));
+
+    // Start fresh lookups for newly active senders (resetting to unknown immediately)
+    for (const [key, addr] of activeMap.entries()) {
+      if (!prevActiveSendersRef.current.has(key)) {
+        const isTypedOnly =
+          commandSender !== null &&
+          senderKey(commandSender) === key &&
+          (!connectedSender || senderKey(connectedSender) !== key);
+        runSenderLookup(addr, isTypedOnly ? 200 : 0);
+      }
+    }
+
+    prevActiveSendersRef.current = new Set(activeMap.keys());
+  }, [commandSender, connectedSender, runSenderLookup]);
+
+  useEffect(() => {
+    const timers = activeLookupTimersRef.current;
+    const reqIds = activeRequestIdBySenderRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+      reqIds.clear();
+      prevActiveSendersRef.current = new Set();
+    };
+  }, []);
+
+  const primaryCreatorStatus = getSenderEligibility(eligibilityBySender, commandSender);
+  const primaryCreatorChecking = isSenderChecking(eligibilityBySender, commandSender);
+  const primaryCreatorHasNoAgentId = primaryCreatorStatus === "not_holder";
+  const primaryCreatorIsHolder = primaryCreatorStatus === "holder";
+
+  const walletStatus = getSenderEligibility(eligibilityBySender, connectedSender);
+  const walletHasNoAgentId = walletStatus === "not_holder";
 
   // Verify on-chain decimals() === 18 whenever configured USDT is selected
   useEffect(() => {
@@ -191,8 +322,8 @@ export default function CreatePage() {
         maxEntrantsStr: maxEntrantsStr.trim(),
         durationHours: durationHours.trim(),
         tokenMode,
-        agentWalletInput: agentWalletInput.trim().toLowerCase(),
-        walletAccount: wallet?.account.toLowerCase() ?? "",
+        commandSender: commandSender?.toLowerCase() ?? "",
+        walletAccount: connectedSender?.toLowerCase() ?? "",
       }),
     [
       kind,
@@ -205,8 +336,8 @@ export default function CreatePage() {
       maxEntrantsStr,
       durationHours,
       tokenMode,
-      agentWalletInput,
-      wallet?.account,
+      commandSender,
+      connectedSender,
     ]
   );
 
@@ -322,7 +453,7 @@ export default function CreatePage() {
     const snapDrawBountyWei = snapKind === "raffle" ? parsedDrawBountyWei! : 0n;
     const snapTokenAddr: Address =
       snapKind === "slot" && snapAmountWei === 0n ? ZERO_ADDRESS : selectedToken!;
-    const snapFromAddr = agentWalletInput || wallet?.account;
+    const snapFromAddr = commandSender ?? undefined;
 
     setPublishing(true);
     setPublishError(null);
@@ -426,6 +557,7 @@ export default function CreatePage() {
   }
 
   async function handleCopyCreateCommand() {
+    if (primaryCreatorHasNoAgentId) return;
     const cmd =
       prepared && prepared.snapshotKey === formSnapshotKey
         ? prepared
@@ -437,7 +569,7 @@ export default function CreatePage() {
   }
 
   async function handleDirectWalletCreate() {
-    if (!wallet || wrongChain) return;
+    if (!wallet || wrongChain || walletHasNoAgentId) return;
     setSubmitError(null);
     setTxHash(null);
     setTxStatus("idle");
@@ -940,6 +1072,26 @@ export default function CreatePage() {
 
         {/* PRIMARY ACTION: Agent ID wallet command */}
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {primaryCreatorHasNoAgentId ? (
+            <div className="notice notice-error" role="alert">
+              You need an Agent ID to create a drop. Use your Binance Agent ID wallet (
+              <code>baw</code>) with a registered Agent ID.{" "}
+              {commandSender && (
+                <button
+                  type="button"
+                  className="text-btn-link"
+                  onClick={() => runSenderLookup(commandSender, 0)}
+                >
+                  Check again
+                </button>
+              )}
+            </div>
+          ) : !primaryCreatorIsHolder ? (
+            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+              {primaryCreatorChecking ? "Checking Agent ID…" : "Creators need an Agent ID."}
+            </p>
+          ) : null}
+
           {prepared && (
             <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
               <span className="stamp stamp-solid">Rules saved</span>
@@ -952,7 +1104,7 @@ export default function CreatePage() {
           <button
             type="button"
             className="btn btn-primary btn-lg btn-full"
-            disabled={publishing}
+            disabled={publishing || primaryCreatorHasNoAgentId}
             onClick={handleCopyCreateCommand}
           >
             {publishing
@@ -964,7 +1116,7 @@ export default function CreatePage() {
               : "Copy create command"}
           </button>
 
-          {prepared && (
+          {prepared && !primaryCreatorHasNoAgentId && (
             <details className="tech-details">
               <summary>Technical details (CLI, rules hash &amp; raw tx)</summary>
               <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
@@ -1085,10 +1237,26 @@ export default function CreatePage() {
               </div>
             )}
 
+            {walletHasNoAgentId && (
+              <div className="notice notice-error" role="alert">
+                You need an Agent ID to create a drop. Use your Binance Agent ID wallet (
+                <code>baw</code>) instead.{" "}
+                {connectedSender && (
+                  <button
+                    type="button"
+                    className="text-btn-link"
+                    onClick={() => runSenderLookup(connectedSender, 0)}
+                  >
+                    Check again
+                  </button>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               className="btn btn-full"
-              disabled={!wallet || !!wrongChain || submitting || publishing}
+              disabled={!wallet || !!wrongChain || submitting || publishing || walletHasNoAgentId}
               onClick={handleDirectWalletCreate}
             >
               {submitting

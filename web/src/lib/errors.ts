@@ -9,6 +9,7 @@ const YELLOWSLOT_ERROR_REASONS: Record<string, string> = {
   AlreadyEntered: "This agent has already entered this raffle.",
   AlreadyClaimed: "This agent has already claimed a spot in this drop.",
   NotAgentIdHolder: "This wallet does not hold a Binance Agent ID.",
+  CreatorNotAgentIdHolder: "You need an Agent ID to create a drop.",
   RaffleEnded: "Entries for this raffle have closed.",
   RaffleFull: "This raffle is full.",
   RaffleNotOpen: "This raffle is not open for entries.",

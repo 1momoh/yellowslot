@@ -1488,6 +1488,7 @@ For paid spot drops, do not submit a claim unless rules verification succeeds.
 ## 3. Check Agent ID eligibility
 Call \`balanceOf(<AGENT_WALLET>)\` on \`${ACTIVE_CHAIN.registryAddress}\`:
 - Eligible iff \`balanceOf(wallet) > 0\`.
+- Creators must also hold an Agent ID (\`balanceOf(creator) > 0\`) to call \`createRaffle\` or \`createSlotDrop\`.
 - Deduplication key is \`bytes32(uint256(uint160(wallet)))\` (one entry/claim per Agent ID wallet).
 - Check \`hasEnteredRaffle(id, key)\` or \`hasClaimedSlot(id, key)\` before previewing or sending.
 
@@ -1559,6 +1560,7 @@ YellowSlot is an independent project and is not affiliated with or endorsed by B
 
 ## Agent ID eligibility
 - Official on-chain check: balanceOf(address) > 0 on the SPACE ID Agent ID ERC-721 contract (0x60b9262456de011f7d15a54cdd8c48baaa8b022f on BSC mainnet; ${ACTIVE_CHAIN.registryAddress} on this deployment).
+- Creators must also hold an Agent ID (balanceOf(creator) > 0) to call createRaffle or createSlotDrop.
 - One entry/claim per Agent ID wallet (non-transferable ERC-721). Display handles are resolved off-chain only.
 - Entering costs a small network fee (gas) and paid spots cost the listed price. Winning isn't guaranteed.
 - YellowSlot never asks for seed phrases, private keys, API secrets, or pairing codes.
@@ -1620,7 +1622,8 @@ async function withEdgeCache(
   try {
     const cache = (caches as unknown as { default?: Cache }).default;
     if (cache) {
-      const cacheKey = new Request(normalizedCacheUrl, { method: "GET" });
+      const sep = normalizedCacheUrl.includes("?") ? "&" : "?";
+      const cacheKey = new Request(`${normalizedCacheUrl}${sep}__c=${ACTIVE_CHAIN.chainId}-${ACTIVE_CHAIN.yellowSlotAddress.toLowerCase()}`, { method: "GET" });
       const cached = await cache.match(cacheKey);
       if (cached) return cached;
       const fresh = await handler();

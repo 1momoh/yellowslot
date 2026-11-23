@@ -1639,6 +1639,11 @@
   },
   {
     "type": "error",
+    "name": "CreatorNotAgentIdHolder",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "DrawBountyTooHigh",
     "inputs": []
   },
