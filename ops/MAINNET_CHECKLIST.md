@@ -8,7 +8,8 @@ Addresses (checked read-only on 23 Nov 2026):
 
 Wallets:
 - Deployer 0x031d61cdD18571B9eE034F2d8Ab39E47E0138A8b (key only in gitignored .env — back it up offline).
-- Mainnet keeper: create a separate key later (same as testnet steps), fund ~0.005 BNB.
+- Mainnet keeper 0x8B0C678eB26b71553A6C7bD86d1Dd30533624aFc: key in /etc/yellowslot/keeper-mainnet.env on the VPS (root, chmod 600). Units yellowslot-keeper-mainnet.service/.timer installed but DISABLED. After deploy: set YELLOWSLOT_ADDRESS in that file, fund ~0.005 BNB, then `systemctl enable --now yellowslot-keeper-mainnet.timer`.
+- Testnet review copy of the site: https://yellowslot-testnet.alaminmomoh.workers.dev (`npx wrangler deploy --name yellowslot-testnet` with the testnet config).
 
 Cost: simulation 4,499,517 gas → 0.000225 BNB at 0.05 gwei (0.0045 BNB at 1 gwei). Verification is free. Fund the deployer with 0.01 BNB.
 
