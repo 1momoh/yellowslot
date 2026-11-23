@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { ACTIVE_CHAIN, explorerAddressUrl } from "@/lib/config";
 import { shortAddress } from "@/lib/format";
 
@@ -39,14 +40,23 @@ export function SiteFooter() {
               {shortAddress(ACTIVE_CHAIN.registryAddress)}
             </a>
           </div>
+          <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+            YellowSlot is an independent project and is not affiliated with or endorsed by Binance.
+          </p>
         </div>
 
         <div className="footer-links mono" style={{ fontSize: 12 }}>
+          <Link href="/about" className="inline-link">
+            Owner permissions
+          </Link>
           <a href="/api/drops" className="inline-link">
             /api/drops
           </a>
           <a href="/llms.txt" className="inline-link">
             /llms.txt
+          </a>
+          <a href="/skill.md" className="inline-link">
+            /skill.md
           </a>
           <a
             href={yellowSlotCodeUrl}

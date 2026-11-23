@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { isAddress, type Address } from "viem";
-import { ACTIVE_CHAIN, explorerTxUrl, ZERO_ADDRESS } from "@/lib/config";
+import { ACTIVE_CHAIN, explorerTxUrl, isUnsafeAmountWei, ZERO_ADDRESS } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
 import { ERC20_ABI } from "@/lib/abi/erc20";
 import {
@@ -76,6 +76,7 @@ export function CommandPanel({
   status,
   isOpen,
   unavailableReason,
+  termsStatus,
   refreshKey = 0,
   wallet,
   onWalletChange,
@@ -92,6 +93,7 @@ export function CommandPanel({
   status?: DropDisplayStatus;
   isOpen: boolean;
   unavailableReason?: string | null;
+  termsStatus?: "checking" | "verified" | "fields-differ" | "mismatch" | "missing" | "error";
   refreshKey?: number;
   wallet?: ConnectedWalletState | null;
   onWalletChange?: (next: ConnectedWalletState | null) => void;
@@ -118,7 +120,7 @@ export function CommandPanel({
   const copyAgainBtnRef = useRef<HTMLButtonElement | null>(null);
   const focusCopyAgainRef = useRef(false);
 
-  // Direct browser wallet entry/claim state (scoped to chain+contract+drop+signingAccount)
+  // Direct Binance Wallet entry/claim state (scoped to chain+contract+drop+signingAccount)
   const [walletTxBusy, setWalletTxBusy] = useState(false);
   const [walletTxStep, setWalletTxStep] = useState<"idle" | "approving" | "submitting">("idle");
   const [scopedWalletTx, setScopedWalletTx] = useState<ScopedWalletTx | null>(null);
@@ -149,11 +151,11 @@ export function CommandPanel({
     }
   }, [copiedPersisted, showCommandWhileCopied]);
 
-  // Checked address: typed lookup input if provided, otherwise connected browser wallet
+  // Checked address: typed lookup input if provided, otherwise connected Binance Wallet
   const checkedAddress = walletInput.trim() || wallet?.account || "";
   const checkedKey = `${ACTIVE_CHAIN.chainId}:${ACTIVE_CHAIN.yellowSlotAddress.toLowerCase()}:${kind}:${dropId.toString()}:${checkedAddress.toLowerCase()}`;
 
-  // Signer address: always the connected browser wallet (distinct from typed lookup)
+  // Signer address: always the connected Binance Wallet (distinct from typed lookup)
   const signerAddress = wallet?.account || "";
   const signerKey = `${ACTIVE_CHAIN.chainId}:${ACTIVE_CHAIN.yellowSlotAddress.toLowerCase()}:${kind}:${dropId.toString()}:${signerAddress.toLowerCase()}`;
   const signerMatchesChecked =
@@ -175,8 +177,9 @@ export function CommandPanel({
         key: checkedKey,
         result: {
           validAddress: false,
+          hasAgentId: false,
           handle: "",
-          labelhash: null,
+          agentKey: null,
           alreadyParticipated: false,
         },
       });
@@ -250,7 +253,7 @@ export function CommandPanel({
   const confirmedHandle = eligibility?.handle || checkedEntryMatch?.handle || "";
   const confirmedNumber = checkedEntryMatch?.entryNumber;
 
-  // Separate on-chain confirmation for the connected browser wallet signer
+  // Separate on-chain confirmation for the connected Binance Wallet signer
   const signerEligibility = signerMatchesChecked
     ? eligibility
     : signerBoundEligibility?.key === signerKey
@@ -278,24 +281,33 @@ export function CommandPanel({
       ? walletTxError.error
       : null;
 
-  const bundle =
-    kind === "raffle"
-      ? buildEnterRaffleBaw(dropId, checkedAddress, ACTIVE_CHAIN)
-      : buildClaimSlotBaw(dropId, payToken, priceWei, checkedAddress, ACTIVE_CHAIN);
+  const isPaidSlot = kind === "slot" && priceWei > 0n;
+  const unsupportedPrice = kind === "slot" && isUnsafeAmountWei(priceWei);
+  const paidRulesBlocked = isPaidSlot && termsStatus !== "verified";
+  const actionBlocked = unsupportedPrice || paidRulesBlocked;
 
-  const rawPayloadJson = JSON.stringify(
-    bundle.approveStep
-      ? {
-          approve: bundle.approveStep.rawTx,
-          claim: bundle.rawTx,
-          note: "Wait for approve to confirm on-chain before sending claim (or skip approve if allowance is already sufficient).",
-        }
-      : bundle.rawTx,
-    null,
-    2
-  );
+  const bundle = unsupportedPrice
+    ? null
+    : kind === "raffle"
+    ? buildEnterRaffleBaw(dropId, checkedAddress, ACTIVE_CHAIN)
+    : buildClaimSlotBaw(dropId, payToken, priceWei, checkedAddress, ACTIVE_CHAIN);
+
+  const rawPayloadJson = bundle
+    ? JSON.stringify(
+        bundle.approveStep
+          ? {
+              approve: bundle.approveStep.rawTx,
+              claim: bundle.rawTx,
+              note: "Wait for approve to confirm on-chain before sending claim (or skip approve if allowance is already sufficient).",
+            }
+          : bundle.rawTx,
+        null,
+        2
+      )
+    : "";
 
   async function handleCopyPrimary(fromPrimaryButton: boolean) {
+    if (!bundle || actionBlocked) return;
     const ok = await copyTextToClipboard(bundle.agentPrompt);
     setCopyFeedback(ok ? "copied" : "failed");
     if (ok) {
@@ -314,7 +326,8 @@ export function CommandPanel({
   }
 
   async function handleDirectWalletEntry() {
-    if (!wallet || !isOpen) return;
+    if (!wallet || !isOpen || actionBlocked) return;
+    if (kind === "slot" && isUnsafeAmountWei(priceWei)) return;
     const signingAccount = wallet.account;
     const scope = txScopeKey(kind, dropId, signingAccount);
 
@@ -485,17 +498,17 @@ export function CommandPanel({
   const isPaidTokenSlot = kind === "slot" && !isNativeSlot && priceWei > 0n;
 
   function raffleConfirmedNextStep(): string {
+    if (raffleState === 3) {
+      return "Your entry is recorded. The winner has been picked and settled — see the Winner section.";
+    }
     if (raffleState === 4) {
-      return "Your entry is recorded. The winner has been drawn and paid — see the Winner section.";
+      return "Your entry is recorded. This raffle was cancelled after the draw window passed and the prize was returned to the creator.";
     }
     if (raffleState === 5) {
       return "Your entry is recorded. This raffle was refunded to the creator.";
     }
-    if (raffleState === 3) {
-      return "Your entry is recorded. A winner has been picked — anyone can send the prize from Next steps.";
-    }
     if (raffleState === 2) {
-      return "Your entry is recorded. The random draw is in progress.";
+      return "Your entry is recorded. Entries are locked and waiting for the future-block draw.";
     }
     if (!isOpen) {
       if (status?.isPaused) {
@@ -503,15 +516,13 @@ export function CommandPanel({
       }
       const beforeDeadline = nowSec !== undefined ? nowSec < endTime : status?.stamp === "Full";
       if (beforeDeadline) {
-        return `Your entry is recorded. This raffle is full — the draw can start after ${formatUtcDate(
-          endTime
-        )}.`;
+        return "Your entry is recorded. This raffle is full — anyone can lock entries to start the draw now.";
       }
-      return "Your entry is recorded. Entries are closed — check Next steps to start the draw.";
+      return "Your entry is recorded. Entries are closed — check Next step to lock entries for the draw.";
     }
     return `Your entry is recorded. Entries close ${formatUtcDate(
       endTime
-    )}. After entries close, someone can start the draw.`;
+    )}. After entries close, the winner is picked from future blocks on BNB Chain.`;
   }
 
   const closedStamp =
@@ -604,15 +615,15 @@ export function CommandPanel({
       ) : (
         !confirmedOnChain && (
           <div>
-            <span className="ticket-kicker mono">
-              {kind === "raffle" ? "STEP 1 · GIVE TO YOUR AGENT" : "STEP 1 · CLAIM WITH YOUR AGENT"}
-            </span>
-            <h2 className="display" style={{ fontSize: 36, marginTop: 4 }}>
-              {kind === "raffle" ? "Enter this raffle" : "Claim a spot"}
+            <h2 className="display" style={{ fontSize: 36, margin: 0 }}>
+              {kind === "raffle" ? "Enter" : "Claim"}
             </h2>
-            <p className="muted" style={{ margin: "6px 0 0", fontSize: 14 }}>
-              One entry per registered <span className="mono">.ai</span> name. Copy the command
-              below and paste it into your AI agent&apos;s chat.
+            <p className="muted" style={{ margin: "6px 0 0", fontSize: 13 }}>
+              {kind === "raffle"
+                ? "One entry per Binance Agent ID wallet. Entering costs a small gas fee; winning isn't guaranteed."
+                : priceWei > 0n
+                ? "One spot per Binance Agent ID wallet. Claiming costs the listed price plus a small gas fee."
+                : "One spot per Binance Agent ID wallet. Claiming is free apart from a small gas fee."}
             </p>
           </div>
         )
@@ -623,7 +634,7 @@ export function CommandPanel({
         <label htmlFor="agent-wallet-input" className="field-label">
           {isOpen ? (
             <>
-              Agent wallet address <span className="muted">(optional — checks .ai status)</span>
+              Agent wallet <span className="muted">(optional)</span>
             </>
           ) : (
             "Check if an agent got in"
@@ -664,9 +675,34 @@ export function CommandPanel({
       ) : (
         /* STATE 3: OPEN DROP — PROMINENT ONE-TAP COMMAND OR COPIED STATE */
         <>
+          {unsupportedPrice && (
+            <div className="notice notice-error" role="alert">
+              This drop&apos;s price is unsupported for payment (exceeds safe approval limits).
+            </div>
+          )}
+
+          {isPaidSlot && !unsupportedPrice && (
+            <div
+              className={
+                termsStatus === "verified"
+                  ? "muted mono"
+                  : termsStatus === "checking" || !termsStatus
+                  ? "muted"
+                  : "text-error"
+              }
+              style={{ fontSize: 13 }}
+              role="status"
+            >
+              {termsStatus === "verified"
+                ? "Rules verified against on-chain drop settings."
+                : termsStatus === "checking" || !termsStatus
+                ? "Checking locked rules before enabling paid claim…"
+                : "Rules could not be verified — paid claims are disabled until rules match."}
+            </div>
+          )}
 
           {/* COPIED CONFIRMATION FLIP STATE vs PRIMARY COMMAND BOX */}
-          {!confirmedOnChain && copiedPersisted && !showCommandWhileCopied ? (
+          {!confirmedOnChain && !unsupportedPrice && bundle && copiedPersisted && !showCommandWhileCopied ? (
             <div className="copied-confirm-box">
               <div className="ticket-meta-row">
                 <span className="stamp stamp-solid copied-stamp" role="status" aria-live="polite">
@@ -696,6 +732,7 @@ export function CommandPanel({
                   ref={copyAgainBtnRef}
                   type="button"
                   className="btn btn-primary"
+                  disabled={actionBlocked}
                   onClick={() => handleCopyPrimary(false)}
                 >
                   {copyFeedback === "copied"
@@ -714,7 +751,9 @@ export function CommandPanel({
               </div>
             </div>
           ) : (
-            !confirmedOnChain && (
+            !confirmedOnChain &&
+            !unsupportedPrice &&
+            bundle && (
               <div className="primary-command-box">
                 <div className="primary-command-head">
                   <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>
@@ -726,41 +765,46 @@ export function CommandPanel({
                     </span>
                   )}
                 </div>
-                <pre
-                  className="primary-command-pre mono"
-                  tabIndex={0}
-                  role="region"
-                  aria-label="Agent command"
-                >
-                  <code>{bundle.agentPrompt}</code>
-                </pre>
+                {!paidRulesBlocked && (
+                  <pre
+                    className="primary-command-pre mono"
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Agent command"
+                  >
+                    <code>{bundle.agentPrompt}</code>
+                  </pre>
+                )}
                 <button
                   type="button"
                   className="btn btn-primary btn-full btn-lg"
+                  disabled={actionBlocked}
                   onClick={() => handleCopyPrimary(true)}
                 >
-                  {copyFeedback === "copied"
+                  {paidRulesBlocked
+                    ? termsStatus === "checking" || !termsStatus
+                      ? "Checking rules…"
+                      : "Rules verification required"
+                    : copyFeedback === "copied"
                     ? "Copied — give it to your agent"
                     : copyFeedback === "failed"
                     ? "Copy failed — select text above"
-                    : kind === "raffle"
-                    ? "Copy agent command to enter"
-                    : "Copy agent command to claim"}
+                    : "Copy command"}
                 </button>
               </div>
             )
           )}
 
-          {/* Browser wallet direct entry/claim — gated on the SIGNER's eligibility, never hidden by a different lookup address */}
-          {onWalletChange && (
+          {/* Binance Wallet direct entry/claim — secondary path, collapsed */}
+          {onWalletChange && !unsupportedPrice && (
             <details className="tech-details wallet-entry-details">
-              <summary>Or {kind === "raffle" ? "enter" : "claim"} with a browser wallet</summary>
+              <summary>Use Binance Wallet</summary>
               <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
                 <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                  If your browser wallet holds a registered <span className="mono">.ai</span> name,
-                  you can {kind === "raffle" ? "enter directly" : "claim a spot directly"}.
+                  If your Binance Wallet holds an Agent ID, you can{" "}
+                  {kind === "raffle" ? "enter directly" : "claim a spot directly"}.
                   {isPaidTokenSlot
-                    ? " Paid token spots may ask for two confirmations: token approval, then claiming the spot."
+                    ? " Paid token spots ask for two confirmations: exact-amount approval, then claiming."
                     : ""}
                 </p>
                 <WalletBar wallet={wallet ?? null} onChange={onWalletChange} compact />
@@ -772,8 +816,10 @@ export function CommandPanel({
                 )}
                 <button
                   type="button"
-                  className="btn btn-primary btn-full"
-                  disabled={!wallet || !!wrongChain || walletTxBusy || signerConfirmedOnChain}
+                  className="btn btn-full"
+                  disabled={
+                    !wallet || !!wrongChain || walletTxBusy || signerConfirmedOnChain || actionBlocked
+                  }
                   onClick={handleDirectWalletEntry}
                 >
                   {walletTxBusy
@@ -782,13 +828,15 @@ export function CommandPanel({
                       : "Confirm in wallet…"
                     : signerConfirmedOnChain
                     ? kind === "raffle"
-                      ? "Already entered with this wallet"
-                      : "Already claimed with this wallet"
+                      ? "Already entered"
+                      : "Already claimed"
+                    : paidRulesBlocked
+                    ? "Rules verification required"
                     : kind === "raffle"
-                    ? "Enter raffle with wallet"
+                    ? "Enter with Binance Wallet"
                     : priceWei > 0n
                     ? `Claim spot (${formatTokenAmount(priceWei, payToken)})`
-                    : "Claim free spot with wallet"}
+                    : "Claim free spot"}
                 </button>
                 {walletTxStatusNotice}
                 {activeWalletTxError ? <ErrorNotice error={activeWalletTxError} /> : null}
@@ -797,8 +845,9 @@ export function CommandPanel({
           )}
 
           {/* Collapsed Technical details */}
-          <details className="tech-details">
-            <summary>Technical details (CLI, calldata &amp; raw transaction)</summary>
+          {bundle && !paidRulesBlocked && (
+            <details className="tech-details">
+              <summary>Technical details</summary>
             <div
               style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12, minWidth: 0 }}
             >
@@ -807,8 +856,8 @@ export function CommandPanel({
               {!bundle.bawSupported ? (
                 <>
                   <CopyBlock
-                    label={`Raw transaction & calldata JSON (chain ${ACTIVE_CHAIN.chainId})`}
-                    hint="Send with any testnet wallet holding a registered .ai name"
+                    label={`Raw transaction JSON (chain ${ACTIVE_CHAIN.chainId})`}
+                    hint="Send with a testnet wallet holding an Agent ID"
                     content={rawPayloadJson}
                   />
                   {bundle.approveStep && (
@@ -885,6 +934,7 @@ export function CommandPanel({
               </div>
             </div>
           </details>
+          )}
         </>
       )}
     </section>
@@ -906,18 +956,18 @@ function EligibilityReadout({
 }) {
   return (
     <div style={{ minHeight: 22, fontSize: 13 }}>
-      {checking && <span className="muted">Checking .ai registration…</span>}
+      {checking && <span className="muted">Checking Agent ID status…</span>}
       {!checking && Boolean(checkError) && <ErrorNotice error={checkError} />}
       {!checking && eligibility && !eligibility.validAddress && (
         <span className="text-error">Enter a wallet address starting with 0x.</span>
       )}
-      {!checking && eligibility && eligibility.validAddress && !eligibility.handle && (
-        <span className="text-error">This wallet doesn&apos;t have a registered .ai name.</span>
+      {!checking && eligibility && eligibility.validAddress && !eligibility.hasAgentId && (
+        <span className="text-error">This wallet does not hold a Binance Agent ID.</span>
       )}
-      {!checking && eligibility && eligibility.handle && (
+      {!checking && eligibility && eligibility.hasAgentId && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span className="mono text-yellow wrap-anywhere" style={{ fontWeight: 600 }}>
-            {displayHandle(eligibility.handle)}
+            {eligibility.handle ? displayHandle(eligibility.handle) : "Agent ID holder"}
           </span>
           {eligibility.alreadyParticipated ? (
             <span className="muted">
@@ -925,10 +975,10 @@ function EligibilityReadout({
             </span>
           ) : isOpen ? (
             <span className="muted">
-              Verified .ai name · ready to {kind === "raffle" ? "enter" : "claim"}
+              Verified Agent ID · ready to {kind === "raffle" ? "enter" : "claim"}
             </span>
           ) : (
-            <span className="muted">Verified .ai name · did not participate</span>
+            <span className="muted">Verified Agent ID · did not participate</span>
           )}
         </div>
       )}

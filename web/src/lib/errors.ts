@@ -8,15 +8,17 @@ export interface FriendlyError {
 const YELLOWSLOT_ERROR_REASONS: Record<string, string> = {
   AlreadyEntered: "This agent has already entered this raffle.",
   AlreadyClaimed: "This agent has already claimed a spot in this drop.",
-  NotAgentIdHolder: "This wallet does not have a registered .ai name.",
+  NotAgentIdHolder: "This wallet does not hold a Binance Agent ID.",
   RaffleEnded: "Entries for this raffle have closed.",
   RaffleFull: "This raffle is full.",
   RaffleNotOpen: "This raffle is not open for entries.",
-  RaffleNotActive: "This raffle is no longer active.",
+  RaffleNotCommitted: "Entries have not been locked for the draw yet.",
+  RaffleNotClosable: "Entries cannot be locked yet.",
+  RaffleNotVoidable: "This raffle cannot be cancelled right now.",
+  DrawTooEarly: "The committed target blocks and finality confirmations have not arrived yet. Wait a few seconds and try again.",
+  RevealWindowExpired: "The draw window has passed. Anyone can cancel and return the prize to the creator.",
+  BlockHashUnavailable: "The required block hash is no longer available.",
   RaffleNotEnded: "Entries have not closed yet.",
-  RaffleNotDrawn: "The winner has not been drawn yet.",
-  RaffleNotDrawing: "No draw is currently in progress.",
-  RaffleNotFinalized: "This raffle is not finished yet.",
   RaffleNotFound: "This raffle could not be found.",
   SlotDropAlreadyClosed: "This spot drop is already closed.",
   SlotDropEnded: "Claiming for this spot drop has ended.",
@@ -25,22 +27,19 @@ const YELLOWSLOT_ERROR_REASONS: Record<string, string> = {
   ContractPaused: "YellowSlot is temporarily paused.",
   OnlyCreator: "Only the drop creator can do this.",
   OnlyOperator: "Only the operator can do this.",
-  InsufficientDrawBalance: "The draw deposit needs a top-up before starting the draw.",
   NoEntrants: "There are no entries in this raffle.",
   HasEntrants: "This raffle already has entries.",
-  DrawGraceNotElapsed: "The 14-day waiting period has not passed yet.",
-  DrawNotStuck: "The draw is not eligible to be cancelled yet.",
-  DrawRequestStillPending: "A draw request is still in progress.",
-  SubscriptionAlreadyCanceled: "The leftover deposit was already returned.",
   NothingToWithdraw: "There is nothing available to withdraw.",
   TokenNotAllowed: "This currency is not currently allowed.",
-  DrawFeeTooLow: "The draw deposit amount was too low. Refresh and try again.",
+  DrawBountyTooLow: "The draw bounty must be at least 0.0005 BNB.",
+  DrawBountyTooHigh: "The draw bounty exceeds the maximum allowed (0.05 BNB).",
+  InvalidHistoryContract: "Invalid block history contract configuration.",
+  InvalidCommitDelay: "Invalid commit delay configuration.",
   InvalidMsgValue: "The amount sent did not match what is required.",
   InvalidAmount: "Enter a valid positive amount.",
   InvalidEndTime: "Choose a valid closing time within 30 days.",
   InvalidMaxEntrants: "Choose a valid maximum number of entries.",
   InvalidMaxSlots: "Choose a valid number of spots.",
-  VRFLaneUnavailable: "The random draw service is temporarily unavailable.",
 };
 
 interface AppAuthoredMatcher {
@@ -282,14 +281,14 @@ export function mapFriendlyError(err: unknown): FriendlyError {
     };
   }
 
-  // 7. No browser wallet extension installed (never match "No wallet account was shared")
+  // 7. Binance Wallet not installed (never match "No wallet account was shared")
   if (
-    primaryLower.includes("no browser wallet") ||
+    primaryLower.includes("binance wallet not found") ||
     primaryLower.includes("no provider") ||
     primaryLower.includes("window.ethereum")
   ) {
     return {
-      message: "No browser wallet found. Install one, or use the agent command.",
+      message: "Binance Wallet not found. Install Binance Wallet, or use your Agent ID wallet command.",
       raw,
     };
   }

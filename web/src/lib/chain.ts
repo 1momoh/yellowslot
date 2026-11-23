@@ -1,24 +1,37 @@
-import { isAddress, keccak256, parseAbiItem, toBytes, type Address, type Hex } from "viem";
+import { getAddress, isAddress, padHex, parseAbiItem, type Address, type Hex } from "viem";
 import { YELLOW_SLOT_ABI } from "./abi/yellowSlot";
 import { AGENT_REGISTRY_ABI } from "./abi/agentRegistry";
 import { ACTIVE_CHAIN, ZERO_ADDRESS } from "./config";
 import { getLogsChunked, getPublicClient, mapWithConcurrency } from "./client";
 import { normalizeHandle, raffleStampLabel, slotStampLabel } from "./format";
 
+export function agentKeyFromAddress(address: Address): Hex {
+  return padHex(getAddress(address), { size: 32 });
+}
+
+export const EV_RAFFLE_CREATED = parseAbiItem(
+  "event RaffleCreated(uint256 indexed id, address indexed creator, address prizeToken, uint256 prizeAmount, uint256 drawBounty, uint64 endTime, uint32 maxEntrants, bytes32 termsHash)"
+);
+export const EV_SLOT_DROP_CREATED = parseAbiItem(
+  "event SlotDropCreated(uint256 indexed id, address indexed creator, address payToken, uint256 price, uint32 maxSlots, uint64 endTime, bytes32 termsHash)"
+);
 export const EV_RAFFLE_ENTERED = parseAbiItem(
-  "event RaffleEntered(uint256 indexed id, address indexed agent, bytes32 indexed labelhash, string handle)"
+  "event RaffleEntered(uint256 indexed id, address indexed agent, bytes32 indexed labelhash)"
 );
 export const EV_RAFFLE_WON = parseAbiItem(
-  "event RaffleWon(uint256 indexed id, address indexed agent, bytes32 indexed labelhash, string handle, address prizeToken, uint256 prizeAmount, address settler)"
+  "event RaffleWon(uint256 indexed id, address indexed agent, bytes32 indexed labelhash, address prizeToken, uint256 prizeAmount, address settler)"
 );
 export const EV_SLOT_CLAIMED = parseAbiItem(
-  "event SlotClaimed(uint256 indexed id, address indexed agent, bytes32 indexed labelhash, string handle, uint32 slotNumber, address payToken, uint256 amount, bytes32 receiptId)"
+  "event SlotClaimed(uint256 indexed id, address indexed agent, bytes32 indexed labelhash, uint32 slotNumber, address payToken, uint256 amount, bytes32 receiptId)"
 );
-export const EV_DRAW_REQUESTED = parseAbiItem(
-  "event DrawRequested(uint256 indexed id, uint256 indexed requestId, address indexed by)"
+export const EV_DRAW_COMMITTED = parseAbiItem(
+  "event DrawCommitted(uint256 indexed id, uint64 targetBlock, uint256 entrantCount)"
 );
-export const EV_RANDOMNESS_FULFILLED = parseAbiItem(
-  "event RandomnessFulfilled(uint256 indexed id, uint256 indexed requestId)"
+export const EV_RAFFLE_DRAWN = parseAbiItem(
+  "event RaffleDrawn(uint256 indexed id, bytes32 seed, uint32 winnerIndex, address indexed winner, address indexed bountyPaidTo)"
+);
+export const EV_PRIZE_CREDITED = parseAbiItem(
+  "event PrizeCredited(uint256 indexed id, address indexed winner, address indexed prizeToken, uint256 prizeAmount)"
 );
 
 export interface RaffleSummary {
@@ -27,19 +40,21 @@ export interface RaffleSummary {
   creator: Address;
   prizeToken: Address;
   prizeAmount: bigint;
-  drawFeePaid: bigint;
+  drawBounty: bigint;
   endTime: number;
-  drawRequestedAt: number;
+  targetBlock: number;
+  revealDeadlineBlock: number;
   maxEntrants: number;
   entrants: number;
+  winnerIndex: number;
   state: number;
-  subCanceled: boolean;
   termsHash: Hex;
-  subId: bigint;
-  vrfRequestId: bigint;
-  randomWord: bigint;
+  seed: Hex;
   winner: Address;
   winnerLabelhash: Hex;
+  canCommit: boolean;
+  canDraw: boolean;
+  canVoid: boolean;
   tokenAllowed: boolean;
 }
 
@@ -149,11 +164,8 @@ export interface SlotClaimRecord {
 }
 
 export interface RaffleDetail extends RaffleSummary {
-  fundingRequired: bigint;
-  fundingAvailable: bigint;
-  fundingError: boolean;
-  /** Result of vrfCoordinator.pendingRequestExists(subId) while state === 2 (Drawing), or null if unavailable / not drawing */
-  pendingDrawRequest: boolean | null;
+  creatorHandle: string;
+  canRefundEmpty: boolean;
   logsError: boolean;
   entrantList: EntrantRecord[];
   /** Lookup map of lowercase agent address -> 1-based entry number across all entrants (when available) */
@@ -161,15 +173,17 @@ export interface RaffleDetail extends RaffleSummary {
   entrantOffset: number;
   entrantLimit: number;
   winnerHandle: string;
-  winTxHash?: Hex;
+  /** Whether a completed raffle's prize was pushed directly, credited for withdrawal, or unknown (if logs failed) */
+  prizeDelivery: "paid" | "credited" | "unknown";
+  commitTxHash?: Hex;
   drawTxHash?: Hex;
-  fulfillTxHash?: Hex;
   paused: boolean;
   blockNumber: bigint;
   blockTimestamp: number;
 }
 
 export interface SlotDetail extends SlotDropSummary {
+  creatorHandle: string;
   claims: SlotClaimRecord[];
   claimsError: boolean;
   paused: boolean;
@@ -190,29 +204,24 @@ export interface ActivityItem {
 
 export interface AgentEligibility {
   validAddress: boolean;
+  hasAgentId: boolean;
   handle: string;
-  labelhash: Hex | null;
+  agentKey: Hex | null;
   alreadyParticipated: boolean;
 }
 
 export interface ProfileData {
   handle: string;
-  labelhash: Hex;
-  owner: Address | null;
-  ownerError: boolean;
-  nativeCredits: bigint;
-  creditsError: boolean;
+  hasActivity: boolean;
   historyError: boolean;
   entries: Array<{
     raffleId: bigint;
-    txHash: Hex;
     blockNumber: bigint;
   }>;
   wins: Array<{
     raffleId: bigint;
     prizeToken: Address;
     prizeAmount: bigint;
-    txHash: Hex;
     blockNumber: bigint;
   }>;
   claims: Array<{
@@ -221,9 +230,29 @@ export interface ProfileData {
     payToken: Address;
     amount: bigint;
     receiptId: Hex;
-    txHash: Hex;
     blockNumber: bigint;
   }>;
+  createdRaffles: Array<{
+    raffleId: bigint;
+    prizeToken: Address;
+    prizeAmount: bigint;
+    blockNumber: bigint;
+  }>;
+  createdSlots: Array<{
+    slotId: bigint;
+    payToken: Address;
+    price: bigint;
+    maxSlots: number;
+    blockNumber: bigint;
+  }>;
+}
+
+export interface ActiveAgentSummary {
+  handle: string;
+  entries: number;
+  wins: number;
+  claims: number;
+  created: number;
 }
 
 export interface AllDropsResult {
@@ -316,7 +345,7 @@ export async function fetchAllDrops(): Promise<AllDropsResult> {
 
   const raffleResults = await mapWithConcurrency(raffleIds, 6, async (id) => {
     try {
-      const [r, count] = await Promise.all([
+      const [r, count, deadline, canCommit, canDraw, canVoid] = await Promise.all([
         client.readContract({
           address: addr,
           abi: YELLOW_SLOT_ABI,
@@ -329,6 +358,30 @@ export async function fetchAllDrops(): Promise<AllDropsResult> {
           functionName: "entrantCount",
           args: [id],
         }),
+        client.readContract({
+          address: addr,
+          abi: YELLOW_SLOT_ABI,
+          functionName: "revealDeadlineBlock",
+          args: [id],
+        }),
+        client.readContract({
+          address: addr,
+          abi: YELLOW_SLOT_ABI,
+          functionName: "canCommit",
+          args: [id],
+        }),
+        client.readContract({
+          address: addr,
+          abi: YELLOW_SLOT_ABI,
+          functionName: "canDraw",
+          args: [id],
+        }),
+        client.readContract({
+          address: addr,
+          abi: YELLOW_SLOT_ABI,
+          functionName: "canVoid",
+          args: [id],
+        }),
       ]);
       return {
         kind: "raffle" as const,
@@ -336,19 +389,21 @@ export async function fetchAllDrops(): Promise<AllDropsResult> {
         creator: r.creator,
         prizeToken: r.prizeToken,
         prizeAmount: r.prizeAmount,
-        drawFeePaid: r.drawFeePaid,
+        drawBounty: r.drawBounty,
         endTime: Number(r.endTime),
-        drawRequestedAt: Number(r.drawRequestedAt),
+        targetBlock: Number(r.targetBlock),
+        revealDeadlineBlock: Number(deadline),
         maxEntrants: Number(r.maxEntrants),
         entrants: Number(count),
+        winnerIndex: Number(r.winnerIndex),
         state: Number(r.state),
-        subCanceled: r.subCanceled,
         termsHash: r.termsHash,
-        subId: r.subId,
-        vrfRequestId: r.vrfRequestId,
-        randomWord: r.randomWord,
+        seed: r.seed,
         winner: r.winner,
         winnerLabelhash: r.winnerLabelhash,
+        canCommit: Boolean(canCommit),
+        canDraw: Boolean(canDraw),
+        canVoid: Boolean(canVoid),
         tokenAllowed: true,
       };
     } catch {
@@ -413,16 +468,6 @@ export async function fetchAllDrops(): Promise<AllDropsResult> {
   };
 }
 
-const VRF_COORDINATOR_PENDING_ABI = [
-  {
-    type: "function",
-    name: "pendingRequestExists",
-    inputs: [{ name: "subId", type: "uint256" }],
-    outputs: [{ name: "", type: "bool" }],
-    stateMutability: "view",
-  },
-] as const;
-
 export async function fetchRaffleDetail(
   id: bigint,
   entrantOffset = 0,
@@ -432,26 +477,67 @@ export async function fetchRaffleDetail(
   const addr = ACTIVE_CHAIN.yellowSlotAddress;
   const regAddr = ACTIVE_CHAIN.registryAddress;
 
-  const [block, r, count, paused] = await Promise.all([
-    client.getBlock({ blockTag: "latest" }),
-    client.readContract({
-      address: addr,
-      abi: YELLOW_SLOT_ABI,
-      functionName: "getRaffle",
-      args: [id],
-    }),
-    client.readContract({
-      address: addr,
-      abi: YELLOW_SLOT_ABI,
-      functionName: "entrantCount",
-      args: [id],
-    }),
-    client.readContract({
-      address: addr,
-      abi: YELLOW_SLOT_ABI,
-      functionName: "paused",
-    }),
-  ]);
+  const block = await client.getBlock({ blockTag: "latest" });
+  const pinnedBlock = block.number;
+
+  const [r, count, paused, deadline, canCommit, canDraw, canVoid, canRefundEmpty] =
+    await Promise.all([
+      client.readContract({
+        address: addr,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "getRaffle",
+        args: [id],
+        blockNumber: pinnedBlock,
+      }),
+      client.readContract({
+        address: addr,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "entrantCount",
+        args: [id],
+        blockNumber: pinnedBlock,
+      }),
+      client.readContract({
+        address: addr,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "paused",
+        blockNumber: pinnedBlock,
+      }),
+      client.readContract({
+        address: addr,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "revealDeadlineBlock",
+        args: [id],
+        blockNumber: pinnedBlock,
+      }),
+      client.readContract({
+        address: addr,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "canCommit",
+        args: [id],
+        blockNumber: pinnedBlock,
+      }),
+      client.readContract({
+        address: addr,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "canDraw",
+        args: [id],
+        blockNumber: pinnedBlock,
+      }),
+      client.readContract({
+        address: addr,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "canVoid",
+        args: [id],
+        blockNumber: pinnedBlock,
+      }),
+      client.readContract({
+        address: addr,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "canRefundEmpty",
+        args: [id],
+        blockNumber: pinnedBlock,
+      }),
+    ]);
 
   if (Number(r.state) === 0) return null;
 
@@ -464,48 +550,11 @@ export async function fetchRaffleDetail(
           abi: YELLOW_SLOT_ABI,
           functionName: "allowedTokens",
           args: [r.prizeToken],
+          blockNumber: pinnedBlock,
         })
       );
     } catch {
       tokenAllowed = true;
-    }
-  }
-
-  let fundingRequired = 0n;
-  let fundingAvailable = 0n;
-  let fundingError = false;
-  if (!r.subCanceled) {
-    try {
-      const [req, avail] = await client.readContract({
-        address: addr,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "drawFundingStatus",
-        args: [id],
-      });
-      fundingRequired = req;
-      fundingAvailable = avail;
-    } catch {
-      fundingError = true;
-    }
-  }
-
-  let pendingDrawRequest: boolean | null = null;
-  if (Number(r.state) === 2 && !r.subCanceled) {
-    try {
-      const coordinatorAddr = await client.readContract({
-        address: addr,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "vrfCoordinator",
-      });
-      const pending = await client.readContract({
-        address: coordinatorAddr,
-        abi: VRF_COORDINATOR_PENDING_ABI,
-        functionName: "pendingRequestExists",
-        args: [r.subId],
-      });
-      pendingDrawRequest = Boolean(pending);
-    } catch {
-      pendingDrawRequest = null;
     }
   }
 
@@ -520,14 +569,15 @@ export async function fetchRaffleDetail(
       abi: YELLOW_SLOT_ABI,
       functionName: "entrantAt",
       args: [id, BigInt(idx)],
+      blockNumber: pinnedBlock,
     });
     return { index: idx, agent, labelhash };
   });
 
-  // Fetch event logs with bounded concurrency across streams (2 concurrent streams x 2 chunks <= 4)
+  // Fetch event logs with bounded concurrency across streams
   let logsError = false;
   const toBlock = block.number;
-  const [enterLogs, winLogs] = await Promise.all([
+  const [enterLogs, commitLogs] = await Promise.all([
     getLogsChunked({
       client,
       address: addr,
@@ -542,7 +592,7 @@ export async function fetchRaffleDetail(
     getLogsChunked({
       client,
       address: addr,
-      event: EV_RAFFLE_WON,
+      event: EV_DRAW_COMMITTED,
       args: { id },
       toBlock,
       concurrency: 2,
@@ -552,38 +602,40 @@ export async function fetchRaffleDetail(
     }),
   ]);
 
-  const [drawLogs, fulfillLogs] = await Promise.all([
-    getLogsChunked({
-      client,
-      address: addr,
-      event: EV_DRAW_REQUESTED,
-      args: { id },
-      toBlock,
-      concurrency: 2,
-    }).catch(() => {
-      logsError = true;
-      return [];
-    }),
-    getLogsChunked({
-      client,
-      address: addr,
-      event: EV_RANDOMNESS_FULFILLED,
-      args: { id },
-      toBlock,
-      concurrency: 2,
-    }).catch(() => {
-      logsError = true;
-      return [];
-    }),
+  const [drawnLogs, prizeCreditedLogs] = await Promise.all([
+    Number(r.state) === 3
+      ? getLogsChunked({
+          client,
+          address: addr,
+          event: EV_RAFFLE_DRAWN,
+          args: { id },
+          toBlock,
+          concurrency: 2,
+        }).catch(() => {
+          logsError = true;
+          return [];
+        })
+      : Promise.resolve([]),
+    Number(r.state) === 3
+      ? getLogsChunked({
+          client,
+          address: addr,
+          event: EV_PRIZE_CREDITED,
+          args: { id },
+          toBlock,
+          concurrency: 2,
+        }).catch(() => {
+          logsError = true;
+          return [];
+        })
+      : Promise.resolve([]),
   ]);
 
-  const handleByLabel = new Map<string, { handle: string; txHash: Hex; blockNumber: bigint }>();
+  const logByLabel = new Map<string, { txHash: Hex; blockNumber: bigint }>();
   for (const log of enterLogs) {
     const lh = (log.args.labelhash as string | undefined)?.toLowerCase();
-    const h = log.args.handle as string | undefined;
-    if (lh && h && log.transactionHash) {
-      handleByLabel.set(lh, {
-        handle: h,
+    if (lh && log.transactionHash) {
+      logByLabel.set(lh, {
         txHash: log.transactionHash,
         blockNumber: log.blockNumber ?? 0n,
       });
@@ -594,19 +646,17 @@ export async function fetchRaffleDetail(
     entrantTuples,
     6,
     async ({ index, agent, labelhash }) => {
-      const fromLog = handleByLabel.get(labelhash.toLowerCase());
-      let handle = fromLog?.handle ?? "";
-      if (!handle) {
-        try {
-          handle = await client.readContract({
-            address: regAddr,
-            abi: AGENT_REGISTRY_ABI,
-            functionName: "handleOf",
-            args: [agent],
-          });
-        } catch {
-          handle = "";
-        }
+      const fromLog = logByLabel.get(labelhash.toLowerCase());
+      let handle = "";
+      try {
+        handle = await client.readContract({
+          address: regAddr,
+          abi: AGENT_REGISTRY_ABI,
+          functionName: "handleOf",
+          args: [agent],
+        });
+      } catch {
+        handle = "";
       }
       return {
         index,
@@ -620,12 +670,7 @@ export async function fetchRaffleDetail(
   );
 
   let winnerHandle = "";
-  let winTxHash: Hex | undefined;
-  if (winLogs.length > 0) {
-    winnerHandle = (winLogs[winLogs.length - 1].args.handle as string) ?? "";
-    winTxHash = winLogs[winLogs.length - 1].transactionHash ?? undefined;
-  }
-  if (!winnerHandle && r.winner !== ZERO_ADDRESS) {
+  if (r.winner !== ZERO_ADDRESS) {
     try {
       winnerHandle = await client.readContract({
         address: regAddr,
@@ -650,7 +695,7 @@ export async function fetchRaffleDetail(
       const agentAddr = (log.args.agent as string | undefined)?.toLowerCase();
       if (agentAddr) {
         entrantIndexByAgent[agentAddr] = {
-          handle: (log.args.handle as string | undefined) ?? "",
+          handle: "",
           entryNumber: idx + 1,
         };
       }
@@ -663,39 +708,58 @@ export async function fetchRaffleDetail(
     };
   }
 
+  let creatorHandle = "";
+  try {
+    creatorHandle = await client.readContract({
+      address: regAddr,
+      abi: AGENT_REGISTRY_ABI,
+      functionName: "handleOf",
+      args: [r.creator],
+    });
+  } catch {
+    creatorHandle = "";
+  }
+
   return {
     kind: "raffle",
     id,
     creator: r.creator,
+    creatorHandle,
     prizeToken: r.prizeToken,
     prizeAmount: r.prizeAmount,
-    drawFeePaid: r.drawFeePaid,
+    drawBounty: r.drawBounty,
     endTime: Number(r.endTime),
-    drawRequestedAt: Number(r.drawRequestedAt),
+    targetBlock: Number(r.targetBlock),
+    revealDeadlineBlock: Number(deadline),
     maxEntrants: Number(r.maxEntrants),
     entrants: totalEntrants,
+    winnerIndex: Number(r.winnerIndex),
     state: Number(r.state),
-    subCanceled: r.subCanceled,
     termsHash: r.termsHash,
-    subId: r.subId,
-    vrfRequestId: r.vrfRequestId,
-    randomWord: r.randomWord,
+    seed: r.seed,
     winner: r.winner,
     winnerLabelhash: r.winnerLabelhash,
+    canCommit: Boolean(canCommit),
+    canDraw: Boolean(canDraw),
+    canVoid: Boolean(canVoid),
+    canRefundEmpty: Boolean(canRefundEmpty),
     tokenAllowed,
-    fundingRequired,
-    fundingAvailable,
-    fundingError,
-    pendingDrawRequest,
     logsError,
     entrantList,
     entrantIndexByAgent,
     entrantOffset: safeOffset,
     entrantLimit,
     winnerHandle,
-    winTxHash,
-    drawTxHash: drawLogs[drawLogs.length - 1]?.transactionHash ?? undefined,
-    fulfillTxHash: fulfillLogs[fulfillLogs.length - 1]?.transactionHash ?? undefined,
+    prizeDelivery:
+      Number(r.state) !== 3
+        ? "unknown"
+        : logsError
+        ? "unknown"
+        : prizeCreditedLogs.length > 0
+        ? "credited"
+        : "paid",
+    commitTxHash: commitLogs[commitLogs.length - 1]?.transactionHash ?? undefined,
+    drawTxHash: drawnLogs[drawnLogs.length - 1]?.transactionHash ?? undefined,
     paused: Boolean(paused),
     blockNumber: block.number,
     blockTimestamp: Number(block.timestamp),
@@ -752,24 +816,44 @@ export async function fetchSlotDetail(id: bigint): Promise<SlotDetail | null> {
     return [];
   });
 
+  const claimantHandles = await resolveHandlesByAddress(
+    claimLogs.map((l) => l.args.agent as Address).filter(Boolean)
+  );
+
   const claims: SlotClaimRecord[] = claimLogs
-    .map((log) => ({
-      slotNumber: Number(log.args.slotNumber ?? 0),
-      agent: log.args.agent as Address,
-      labelhash: log.args.labelhash as Hex,
-      handle: (log.args.handle as string) ?? "",
-      payToken: log.args.payToken as Address,
-      amount: (log.args.amount as bigint) ?? 0n,
-      receiptId: log.args.receiptId as Hex,
-      txHash: log.transactionHash as Hex,
-      blockNumber: log.blockNumber ?? 0n,
-    }))
+    .map((log) => {
+      const agent = log.args.agent as Address;
+      return {
+        slotNumber: Number(log.args.slotNumber ?? 0),
+        agent,
+        labelhash: log.args.labelhash as Hex,
+        handle: claimantHandles.get(agent.toLowerCase()) ?? "",
+        payToken: log.args.payToken as Address,
+        amount: (log.args.amount as bigint) ?? 0n,
+        receiptId: log.args.receiptId as Hex,
+        txHash: log.transactionHash as Hex,
+        blockNumber: log.blockNumber ?? 0n,
+      };
+    })
     .sort((a, b) => a.slotNumber - b.slotNumber);
+
+  let creatorHandle = "";
+  try {
+    creatorHandle = await client.readContract({
+      address: ACTIVE_CHAIN.registryAddress,
+      abi: AGENT_REGISTRY_ABI,
+      functionName: "handleOf",
+      args: [s.creator],
+    });
+  } catch {
+    creatorHandle = "";
+  }
 
   return {
     kind: "slot",
     id,
     creator: s.creator,
+    creatorHandle,
     payToken: s.payToken,
     price: s.price,
     endTime: Number(s.endTime),
@@ -845,7 +929,7 @@ export async function fetchRecentActivity(limit = 12): Promise<{
     items.push({
       kind: "raffle-enter",
       dropId,
-      handle: (log.args.handle as string) ?? "",
+      handle: "",
       agent: log.args.agent as Address,
       detail: `Entered raffle #${dropId.toString()}`,
       txHash: log.transactionHash as Hex,
@@ -859,7 +943,7 @@ export async function fetchRecentActivity(limit = 12): Promise<{
     items.push({
       kind: "raffle-win",
       dropId,
-      handle: (log.args.handle as string) ?? "",
+      handle: "",
       agent: log.args.agent as Address,
       detail: `Won raffle #${dropId.toString()}`,
       txHash: log.transactionHash as Hex,
@@ -873,7 +957,7 @@ export async function fetchRecentActivity(limit = 12): Promise<{
     items.push({
       kind: "slot-claim",
       dropId,
-      handle: (log.args.handle as string) ?? "",
+      handle: "",
       agent: log.args.agent as Address,
       detail: `Claimed spot #${Number(log.args.slotNumber ?? 0)} on drop #${dropId.toString()}`,
       txHash: log.transactionHash as Hex,
@@ -900,43 +984,63 @@ export async function checkAgentEligibility(
 ): Promise<AgentEligibility> {
   const trimmed = walletInput.trim();
   if (!isAddress(trimmed)) {
-    return { validAddress: false, handle: "", labelhash: null, alreadyParticipated: false };
+    return {
+      validAddress: false,
+      hasAgentId: false,
+      handle: "",
+      agentKey: null,
+      alreadyParticipated: false,
+    };
   }
+  const account = getAddress(trimmed);
   const client = getPublicClient();
-  const handle = await client.readContract({
+
+  // Official Agent ID membership check: balanceOf(account) > 0
+  const balance = await client.readContract({
     address: ACTIVE_CHAIN.registryAddress,
     abi: AGENT_REGISTRY_ABI,
-    functionName: "handleOf",
-    args: [trimmed as Address],
+    functionName: "balanceOf",
+    args: [account],
   });
 
-  if (!handle) {
-    return { validAddress: true, handle: "", labelhash: null, alreadyParticipated: false };
+  if (balance === 0n) {
+    return {
+      validAddress: true,
+      hasAgentId: false,
+      handle: "",
+      agentKey: null,
+      alreadyParticipated: false,
+    };
   }
 
-  const labelhash = keccak256(toBytes(handle));
+  // Handle is optional and display-only
+  let handle = "";
+  try {
+    handle = await client.readContract({
+      address: ACTIVE_CHAIN.registryAddress,
+      abi: AGENT_REGISTRY_ABI,
+      functionName: "handleOf",
+      args: [account],
+    });
+  } catch {
+    handle = "";
+  }
+
+  const agentKey = agentKeyFromAddress(account);
   const alreadyParticipated = await client.readContract({
     address: ACTIVE_CHAIN.yellowSlotAddress,
     abi: YELLOW_SLOT_ABI,
     functionName: kind === "raffle" ? "hasEnteredRaffle" : "hasClaimedSlot",
-    args: [dropId, labelhash],
+    args: [dropId, agentKey],
   });
 
   return {
     validAddress: true,
+    hasAgentId: true,
     handle,
-    labelhash,
+    agentKey,
     alreadyParticipated,
   };
-}
-
-export async function fetchCurrentDrawDeposit(): Promise<bigint> {
-  const client = getPublicClient();
-  return client.readContract({
-    address: ACTIVE_CHAIN.yellowSlotAddress,
-    abi: YELLOW_SLOT_ABI,
-    functionName: "currentDrawDeposit",
-  });
 }
 
 export async function fetchNativeCredits(account: Address): Promise<bigint> {
@@ -949,110 +1053,305 @@ export async function fetchNativeCredits(account: Address): Promise<bigint> {
   });
 }
 
-export async function fetchProfile(rawHandle: string): Promise<ProfileData> {
-  const handle = normalizeHandle(rawHandle);
-  const labelhash = keccak256(toBytes(handle));
+async function resolveHandlesByAddress(
+  addresses: Address[]
+): Promise<Map<string, string>> {
   const client = getPublicClient();
-  const addr = ACTIVE_CHAIN.yellowSlotAddress;
-  const latest = await client.getBlockNumber();
-
-  let ownerError = false;
-  let historyError = false;
-
-  const [ownerResult, enterLogs, winLogs, claimLogs] = await Promise.all([
-    client
-      .readContract({
+  const unique = Array.from(new Set(addresses.map((a) => a.toLowerCase()))) as Address[];
+  const map = new Map<string, string>();
+  await mapWithConcurrency(unique, 6, async (addr) => {
+    try {
+      const h = await client.readContract({
         address: ACTIVE_CHAIN.registryAddress,
         abi: AGENT_REGISTRY_ABI,
-        functionName: "ownerOfHandle",
-        args: [handle],
-      })
-      .catch(() => {
-        ownerError = true;
-        return ZERO_ADDRESS;
-      }),
-    getLogsChunked({
-      client,
-      address: addr,
-      event: EV_RAFFLE_ENTERED,
-      args: { labelhash },
-      toBlock: latest,
-      concurrency: 2,
-    }).catch(() => {
-      historyError = true;
-      return [];
-    }),
-    getLogsChunked({
-      client,
-      address: addr,
-      event: EV_RAFFLE_WON,
-      args: { labelhash },
-      toBlock: latest,
-      concurrency: 2,
-    }).catch(() => {
-      historyError = true;
-      return [];
-    }),
-    getLogsChunked({
-      client,
-      address: addr,
-      event: EV_SLOT_CLAIMED,
-      args: { labelhash },
-      toBlock: latest,
-      concurrency: 2,
-    }).catch(() => {
-      historyError = true;
-      return [];
-    }),
-  ]);
-
-  const owner =
-    !ownerError && ownerResult && ownerResult !== ZERO_ADDRESS ? (ownerResult as Address) : null;
-
-  let creditsError = false;
-  let nativeCredits = 0n;
-  if (owner) {
-    try {
-      nativeCredits = await fetchNativeCredits(owner);
+        functionName: "handleOf",
+        args: [addr],
+      });
+      const norm = normalizeHandle(h);
+      if (norm) map.set(addr.toLowerCase(), norm);
     } catch {
-      creditsError = true;
+      // display-only, ignore errors
+    }
+  });
+  return map;
+}
+
+// Fast cached /api/drops fetcher for instant initial render on landing, drops, and detail pages.
+interface ApiDropsPayload {
+  chainId: number;
+  contract: Address;
+  paused: boolean;
+  blockNumber: string;
+  blockTimestamp: number;
+  drops: Array<
+    | {
+        kind: "raffle";
+        id: number | string;
+        state: string;
+        stateCode?: number;
+        tokenAllowed?: boolean;
+        prizeOrPrice: string;
+        drawBounty?: string;
+        targetBlock?: number;
+        revealDeadlineBlock?: number;
+        canCommit?: boolean;
+        canDraw?: boolean;
+        canVoid?: boolean;
+        token: Address;
+        endTime: number;
+        entrants: number;
+        max: number;
+        termsHash: Hex;
+      }
+    | {
+        kind: "slot";
+        id: number | string;
+        state: string;
+        closed?: boolean;
+        tokenAllowed?: boolean;
+        prizeOrPrice: string;
+        token: Address;
+        endTime: number;
+        claimed: number;
+        max: number;
+        termsHash: Hex;
+      }
+  >;
+}
+
+const STATE_NAME_TO_NUM: Record<string, number> = {
+  None: 0,
+  Open: 1,
+  Committed: 2,
+  Completed: 3,
+  Voided: 4,
+  Refunded: 5,
+};
+
+let apiDropsMemo: { expiresAt: number; data: AllDropsResult } | null = null;
+
+function mapApiDropsPayload(payload: ApiDropsPayload): AllDropsResult {
+  const raffles: RaffleSummary[] = [];
+  const slots: SlotDropSummary[] = [];
+
+  for (const d of payload.drops) {
+    if (d.kind === "raffle") {
+      raffles.push({
+        kind: "raffle",
+        id: BigInt(d.id),
+        creator: ZERO_ADDRESS,
+        prizeToken: d.token,
+        prizeAmount: BigInt(d.prizeOrPrice),
+        drawBounty: BigInt(d.drawBounty ?? "0"),
+        endTime: d.endTime,
+        targetBlock: Number(d.targetBlock ?? 0),
+        revealDeadlineBlock: Number(d.revealDeadlineBlock ?? 0),
+        maxEntrants: d.max,
+        entrants: d.entrants,
+        winnerIndex: 0,
+        state: d.stateCode ?? STATE_NAME_TO_NUM[d.state] ?? 1,
+        termsHash: d.termsHash,
+        seed: "0x0000000000000000000000000000000000000000000000000000000000000000",
+        winner: ZERO_ADDRESS,
+        winnerLabelhash: "0x0000000000000000000000000000000000000000000000000000000000000000",
+        canCommit: Boolean(d.canCommit),
+        canDraw: Boolean(d.canDraw),
+        canVoid: Boolean(d.canVoid),
+        tokenAllowed: d.tokenAllowed ?? true,
+      });
+    } else {
+      slots.push({
+        kind: "slot",
+        id: BigInt(d.id),
+        creator: ZERO_ADDRESS,
+        payToken: d.token,
+        price: BigInt(d.prizeOrPrice),
+        endTime: d.endTime,
+        maxSlots: d.max,
+        claimedCount: d.claimed,
+        closed: d.closed ?? d.state === "Closed",
+        termsHash: d.termsHash,
+        tokenAllowed: d.tokenAllowed ?? true,
+      });
     }
   }
 
   return {
-    handle,
-    labelhash,
-    owner,
-    ownerError,
-    nativeCredits,
-    creditsError,
-    historyError,
-    entries: enterLogs
-      .map((l) => ({
-        raffleId: (l.args.id as bigint | undefined) ?? 0n,
-        txHash: l.transactionHash as Hex,
-        blockNumber: l.blockNumber ?? 0n,
-      }))
-      .sort((a, b) => (a.blockNumber > b.blockNumber ? -1 : a.blockNumber < b.blockNumber ? 1 : 0)),
-    wins: winLogs
-      .map((l) => ({
-        raffleId: (l.args.id as bigint | undefined) ?? 0n,
-        prizeToken: l.args.prizeToken as Address,
-        prizeAmount: (l.args.prizeAmount as bigint) ?? 0n,
-        txHash: l.transactionHash as Hex,
-        blockNumber: l.blockNumber ?? 0n,
-      }))
-      .sort((a, b) => (a.blockNumber > b.blockNumber ? -1 : a.blockNumber < b.blockNumber ? 1 : 0)),
-    claims: claimLogs
-      .map((l) => ({
-        slotId: (l.args.id as bigint | undefined) ?? 0n,
-        slotNumber: Number(l.args.slotNumber ?? 0),
-        payToken: l.args.payToken as Address,
-        amount: (l.args.amount as bigint) ?? 0n,
-        receiptId: l.args.receiptId as Hex,
-        txHash: l.transactionHash as Hex,
-        blockNumber: l.blockNumber ?? 0n,
-      }))
-      .sort((a, b) => (a.blockNumber > b.blockNumber ? -1 : a.blockNumber < b.blockNumber ? 1 : 0)),
+    raffles: raffles.sort((a, b) => (b.id > a.id ? 1 : b.id < a.id ? -1 : 0)),
+    slots: slots.sort((a, b) => (b.id > a.id ? 1 : b.id < a.id ? -1 : 0)),
+    paused: Boolean(payload.paused),
+    blockNumber: BigInt(payload.blockNumber || "0"),
+    blockTimestamp: payload.blockTimestamp,
+    failedCount: 0,
   };
+}
+
+/**
+ * Fetches drops from the edge-cached Worker API first for fast paint,
+ * falling back to direct RPC if unavailable.
+ */
+export async function fetchAllDropsFast(bypassMemo = false): Promise<AllDropsResult> {
+  if (!bypassMemo && apiDropsMemo && apiDropsMemo.expiresAt > Date.now()) {
+    return apiDropsMemo.data;
+  }
+  try {
+    const res = await fetch("/api/drops?status=all", { cache: "default" });
+    if (res.ok) {
+      const payload = (await res.json()) as ApiDropsPayload;
+      if (
+        payload &&
+        payload.chainId === ACTIVE_CHAIN.chainId &&
+        typeof payload.contract === "string" &&
+        payload.contract.toLowerCase() === ACTIVE_CHAIN.yellowSlotAddress.toLowerCase() &&
+        Array.isArray(payload.drops)
+      ) {
+        const mapped = mapApiDropsPayload(payload);
+        apiDropsMemo = { expiresAt: Date.now() + 15_000, data: mapped };
+        return mapped;
+      }
+    }
+  } catch {
+    // Fallback to direct RPC below
+  }
+  const direct = await fetchAllDrops();
+  if (direct.failedCount === 0) {
+    apiDropsMemo = { expiresAt: Date.now() + 15_000, data: direct };
+  }
+  return direct;
+}
+
+export async function fetchCachedRafflePreview(
+  id: bigint
+): Promise<{ raffle: RaffleSummary; paused: boolean; blockTimestamp: number } | null> {
+  try {
+    const all = await fetchAllDropsFast();
+    const found = all.raffles.find((r) => r.id === id);
+    if (!found) return null;
+    return { raffle: found, paused: all.paused, blockTimestamp: all.blockTimestamp };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchCachedSlotPreview(
+  id: bigint
+): Promise<{ slot: SlotDropSummary; paused: boolean; blockTimestamp: number } | null> {
+  try {
+    const all = await fetchAllDropsFast();
+    const found = all.slots.find((s) => s.id === id);
+    if (!found) return null;
+    return { slot: found, paused: all.paused, blockTimestamp: all.blockTimestamp };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchProfile(rawHandle: string): Promise<ProfileData> {
+  const handle = normalizeHandle(rawHandle);
+  const res = await fetch(`/api/id/${encodeURIComponent(handle)}`, { cache: "default" });
+  if (res.status === 404) {
+    return {
+      handle,
+      hasActivity: false,
+      historyError: false,
+      entries: [],
+      wins: [],
+      claims: [],
+      createdRaffles: [],
+      createdSlots: [],
+    };
+  }
+  if (!res.ok) {
+    throw new Error("Couldn't load right now — try again.");
+  }
+  const data = (await res.json()) as {
+    entries?: Array<{ raffleId: number | string; blockNumber: number }>;
+    wins?: Array<{
+      raffleId: number | string;
+      prizeToken: Address;
+      prizeAmount: string;
+      blockNumber: number;
+    }>;
+    claims?: Array<{
+      slotId: number | string;
+      slotNumber: number;
+      payToken: Address;
+      amount: string;
+      receiptId: Hex;
+      blockNumber: number;
+    }>;
+    createdRaffles?: Array<{
+      raffleId: number | string;
+      prizeToken: Address;
+      prizeAmount: string;
+      blockNumber: number;
+    }>;
+    createdSlots?: Array<{
+      slotId: number | string;
+      payToken: Address;
+      price: string;
+      maxSlots: number;
+      blockNumber: number;
+    }>;
+  };
+
+  const entries = (data.entries ?? []).map((e) => ({
+    raffleId: BigInt(e.raffleId),
+    blockNumber: BigInt(e.blockNumber),
+  }));
+  const wins = (data.wins ?? []).map((w) => ({
+    raffleId: BigInt(w.raffleId),
+    prizeToken: w.prizeToken,
+    prizeAmount: BigInt(w.prizeAmount),
+    blockNumber: BigInt(w.blockNumber),
+  }));
+  const claims = (data.claims ?? []).map((c) => ({
+    slotId: BigInt(c.slotId),
+    slotNumber: c.slotNumber,
+    payToken: c.payToken,
+    amount: BigInt(c.amount),
+    receiptId: c.receiptId,
+    blockNumber: BigInt(c.blockNumber),
+  }));
+  const createdRaffles = (data.createdRaffles ?? []).map((cr) => ({
+    raffleId: BigInt(cr.raffleId),
+    prizeToken: cr.prizeToken,
+    prizeAmount: BigInt(cr.prizeAmount),
+    blockNumber: BigInt(cr.blockNumber),
+  }));
+  const createdSlots = (data.createdSlots ?? []).map((cs) => ({
+    slotId: BigInt(cs.slotId),
+    payToken: cs.payToken,
+    price: BigInt(cs.price),
+    maxSlots: cs.maxSlots,
+    blockNumber: BigInt(cs.blockNumber),
+  }));
+
+  return {
+    handle,
+    hasActivity:
+      entries.length > 0 ||
+      wins.length > 0 ||
+      claims.length > 0 ||
+      createdRaffles.length > 0 ||
+      createdSlots.length > 0,
+    historyError: false,
+    entries,
+    wins,
+    claims,
+    createdRaffles,
+    createdSlots,
+  };
+}
+
+export async function fetchActiveAgents(): Promise<{
+  agents: ActiveAgentSummary[];
+  partial: boolean;
+}> {
+  const res = await fetch("/api/agents", { cache: "default" });
+  if (!res.ok) {
+    throw new Error("Couldn't load right now — try again.");
+  }
+  const data = (await res.json()) as { agents?: ActiveAgentSummary[] };
+  return { agents: data.agents ?? [], partial: false };
 }

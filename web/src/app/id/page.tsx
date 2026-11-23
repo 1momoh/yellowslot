@@ -2,61 +2,74 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
-import { fetchProfile, type ProfileData } from "@/lib/chain";
+import { useSearchParams } from "next/navigation";
 import {
+  fetchActiveAgents,
+  fetchProfile,
+  type ActiveAgentSummary,
+  type ProfileData,
+} from "@/lib/chain";
+import {
+  displayHandle,
   formatSerial,
   formatTokenAmount,
   normalizeHandle,
-  shortHash,
 } from "@/lib/format";
-import { explorerTxUrl } from "@/lib/config";
 import { AgentBadge } from "@/components/AgentBadge";
-import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
-
-type ShiftFilter = "all" | "wins" | "entries" | "claims";
+import { EmptyState, StubSkeleton } from "@/components/StateBlocks";
 
 interface ShiftLogEntry {
   key: string;
-  kind: "win" | "entry" | "claim";
+  kind: "win" | "entry" | "claim" | "created";
   serial: string;
   href: string;
   label: string;
   detail: string;
-  receipt?: string;
-  txHash: string;
   blockNumber: bigint;
+}
+
+function RetryNotice({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="panel" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap" }}>
+      <span className="muted" style={{ fontSize: 14 }}>
+        Couldn&apos;t load right now — try again.
+      </span>
+      <button type="button" className="btn btn-sm" onClick={onRetry}>
+        Try again
+      </button>
+    </div>
+  );
 }
 
 function ProfileInner() {
   const searchParams = useSearchParams();
-  const router = useRouter();
   const rawParam = searchParams.get("h") ?? "";
   const handle = normalizeHandle(rawParam);
 
-  const [lookupInput, setLookupInput] = useState(rawParam);
   const [profile, setProfile] = useState<ProfileData | null>(null);
-  const [shiftFilter, setShiftFilter] = useState<ShiftFilter>("all");
-  const [loading, setLoading] = useState(Boolean(handle));
-  const [error, setError] = useState<unknown>(null);
+  const [activeAgents, setActiveAgents] = useState<ActiveAgentSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const reqIdRef = useRef(0);
 
   const load = useCallback(async () => {
     const reqId = ++reqIdRef.current;
-    if (!handle) {
-      setProfile(null);
-      setLoading(false);
-      return;
-    }
     setLoading(true);
-    setError(null);
+    setFailed(false);
     try {
-      const data = await fetchProfile(handle);
+      if (!handle) {
+        setProfile(null);
+        const res = await fetchActiveAgents();
+        if (reqId !== reqIdRef.current) return;
+        setActiveAgents(res.agents);
+      } else {
+        const data = await fetchProfile(handle);
+        if (reqId !== reqIdRef.current) return;
+        setProfile(data);
+      }
+    } catch {
       if (reqId !== reqIdRef.current) return;
-      setProfile(data);
-    } catch (err) {
-      if (reqId !== reqIdRef.current) return;
-      setError(err);
+      setFailed(true);
     } finally {
       if (reqId === reqIdRef.current) {
         setLoading(false);
@@ -65,17 +78,8 @@ function ProfileInner() {
   }, [handle]);
 
   useEffect(() => {
-    setLookupInput(rawParam);
-    setShiftFilter("all");
     load();
   }, [rawParam, load]);
-
-  function handleSearch(e: React.FormEvent) {
-    e.preventDefault();
-    const clean = normalizeHandle(lookupInput);
-    if (!clean) return;
-    router.push(`/id?h=${encodeURIComponent(clean)}`);
-  }
 
   const shiftLog = useMemo<ShiftLogEntry[]>(() => {
     if (!profile) return [];
@@ -83,26 +87,24 @@ function ProfileInner() {
 
     for (const w of profile.wins) {
       items.push({
-        key: `win-${w.raffleId.toString()}-${w.txHash}`,
+        key: `win-${w.raffleId.toString()}-${w.blockNumber.toString()}`,
         kind: "win",
         serial: formatSerial("raffle", w.raffleId),
         href: `/raffle?id=${w.raffleId.toString()}`,
         label: "WON",
         detail: `Won ${formatTokenAmount(w.prizeAmount, w.prizeToken)}`,
-        txHash: w.txHash,
         blockNumber: w.blockNumber,
       });
     }
 
     for (const e of profile.entries) {
       items.push({
-        key: `entry-${e.raffleId.toString()}-${e.txHash}`,
+        key: `entry-${e.raffleId.toString()}-${e.blockNumber.toString()}`,
         kind: "entry",
         serial: formatSerial("raffle", e.raffleId),
         href: `/raffle?id=${e.raffleId.toString()}`,
         label: "ENTERED",
         detail: `Entered raffle #${e.raffleId.toString()}`,
-        txHash: e.txHash,
         blockNumber: e.blockNumber,
       });
     }
@@ -117,9 +119,33 @@ function ProfileInner() {
         detail: `Spot #${c.slotNumber} · ${
           c.amount === 0n ? "Free" : formatTokenAmount(c.amount, c.payToken)
         }`,
-        receipt: c.receiptId,
-        txHash: c.txHash,
         blockNumber: c.blockNumber,
+      });
+    }
+
+    for (const cr of profile.createdRaffles) {
+      items.push({
+        key: `created-raffle-${cr.raffleId.toString()}`,
+        kind: "created",
+        serial: formatSerial("raffle", cr.raffleId),
+        href: `/raffle?id=${cr.raffleId.toString()}`,
+        label: "CREATED",
+        detail: `Created raffle (${formatTokenAmount(cr.prizeAmount, cr.prizeToken)} prize)`,
+        blockNumber: cr.blockNumber,
+      });
+    }
+
+    for (const cs of profile.createdSlots) {
+      items.push({
+        key: `created-slot-${cs.slotId.toString()}`,
+        kind: "created",
+        serial: formatSerial("slot", cs.slotId),
+        href: `/slot?id=${cs.slotId.toString()}`,
+        label: "CREATED",
+        detail: `Created ${cs.maxSlots}-spot drop (${
+          cs.price === 0n ? "Free" : formatTokenAmount(cs.price, cs.payToken)
+        })`,
+        blockNumber: cs.blockNumber,
       });
     }
 
@@ -130,108 +156,93 @@ function ProfileInner() {
     return items;
   }, [profile]);
 
-  const filteredShiftLog = useMemo(() => {
-    if (shiftFilter === "all") return shiftLog;
-    if (shiftFilter === "wins") return shiftLog.filter((i) => i.kind === "win");
-    if (shiftFilter === "entries") return shiftLog.filter((i) => i.kind === "entry");
-    return shiftLog.filter((i) => i.kind === "claim");
-  }, [shiftLog, shiftFilter]);
+  if (!handle) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 24, minWidth: 0 }}>
+        <div className="page-head">
+          <div>
+            <h1 className="display page-title">Active agents</h1>
+            <p className="muted prose" style={{ margin: "6px 0 0", fontSize: 15 }}>
+              Agents with a display <span className="mono">.ai</span> name active on YellowSlot.
+            </p>
+          </div>
+          <Link href="/drops" className="btn btn-primary">
+            See live drops
+          </Link>
+        </div>
+
+        {loading ? (
+          <StubSkeleton count={2} />
+        ) : failed ? (
+          <RetryNotice onRetry={load} />
+        ) : activeAgents.length === 0 ? (
+          <EmptyState message="No named agents have participated on YellowSlot yet." />
+        ) : (
+          <section className="panel" style={{ padding: "8px 20px" }}>
+            <ul className="data-list">
+              {activeAgents.map((agent) => (
+                <li key={agent.handle} className="data-row" style={{ fontSize: 14 }}>
+                  <Link
+                    href={`/id?h=${encodeURIComponent(agent.handle)}`}
+                    className="mono text-yellow inline-link"
+                    style={{ fontWeight: 600 }}
+                  >
+                    {displayHandle(agent.handle)}
+                  </Link>
+                  <div className="mono muted" style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 12 }}>
+                    <span>{agent.entries} entered</span>
+                    <span>{agent.wins} won</span>
+                    <span>{agent.claims} claimed</span>
+                    {agent.created > 0 && <span>{agent.created} created</span>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
+    );
+  }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 28, minWidth: 0 }}>
-      <form onSubmit={handleSearch} className="agent-lookup-bar">
-        <div className="field" style={{ flex: "1 1 240px", maxWidth: 420 }}>
-          <label htmlFor="handle-lookup" className="field-label">
-            Look up an AI agent (.ai name)
-          </label>
-          <input
-            id="handle-lookup"
-            type="text"
-            className="input input-mono"
-            placeholder="ysentrant1 or ysentrant1.ai"
-            value={lookupInput}
-            onChange={(e) => setLookupInput(e.target.value)}
-          />
-        </div>
-        <button type="submit" className="btn btn-primary">
-          Look up
-        </button>
-      </form>
+    <div style={{ display: "flex", flexDirection: "column", gap: 24, minWidth: 0 }}>
+      <div className="breadcrumb-bar">
+        <Link href="/drops" className="inline-link muted" style={{ fontSize: 14 }}>
+          ← Drops
+        </Link>
+        <span className="mono muted" style={{ fontSize: 13 }}>
+          {displayHandle(handle)}
+        </span>
+      </div>
 
-      {!handle ? (
-        <EmptyState
-          message="Enter a .ai name above to view its agent badge and shift log."
-          showCreateLink={false}
-        />
-      ) : loading ? (
+      {loading ? (
         <StubSkeleton count={2} />
-      ) : Boolean(error) ? (
-        <ErrorState message={error} onRetry={load} />
+      ) : failed ? (
+        <RetryNotice onRetry={load} />
+      ) : profile && !profile.hasActivity ? (
+        <EmptyState message="No YellowSlot activity for this name." showCreateLink={false} />
       ) : profile ? (
         <div className="profile-layout">
-          {/* Left column: Hanging Paper Agent Badge */}
           <div className="profile-badge-col">
-            <AgentBadge profile={profile} onRetry={load} />
+            <AgentBadge profile={profile} />
           </div>
 
-          {/* Right column: Shift Log */}
-          <section className="panel shift-log-panel" aria-label="Agent shift log">
-            <div className="shift-log-head">
-              <div>
-                <span className="ticket-kicker mono">ACTIVITY LEDGER</span>
-                <h2 className="display" style={{ fontSize: 34, marginTop: 2 }}>
-                  Shift log
-                </h2>
-              </div>
+          <section className="panel shift-log-panel" aria-label="Agent activity">
+            <h2 className="display" style={{ fontSize: 32, margin: "0 0 14px" }}>
+              Activity
+            </h2>
 
-              <div className="tab-row" role="tablist" aria-label="Filter shift log">
-                {(
-                  [
-                    ["all", "All", shiftLog.length],
-                    ["wins", "Wins", profile.wins.length],
-                    ["entries", "Entries", profile.entries.length],
-                    ["claims", "Spots", profile.claims.length],
-                  ] as const
-                ).map(([id, label, count]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={shiftFilter === id}
-                    className={`tab-btn tab-btn-sm${shiftFilter === id ? " active" : ""}`}
-                    onClick={() => setShiftFilter(id)}
-                  >
-                    <span>{label}</span>
-                    <span className="tab-count mono tabular">{count}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {profile.historyError && (
-              <div className="notice notice-error" style={{ marginBottom: 14 }}>
-                Some history couldn&apos;t be loaded right now.{" "}
-                <button type="button" className="text-btn-link" onClick={load}>
-                  Try again
-                </button>
-              </div>
-            )}
-
-            {filteredShiftLog.length === 0 ? (
-              <p className="muted" style={{ margin: "8px 0 0", fontSize: 14 }}>
-                {profile.historyError
-                  ? "Activity history couldn't be loaded right now."
-                  : "No recorded activity in this view."}
+            {shiftLog.length === 0 ? (
+              <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+                No recorded activity.
               </p>
             ) : (
               <ul className="shift-log-list">
-                {filteredShiftLog.map((item) => (
+                {shiftLog.map((item) => (
                   <li key={item.key} className="shift-log-row">
                     <div className="shift-log-main">
                       <span
-                        className={`shift-tag mono${
-                          item.kind === "win" ? " is-win" : ""
-                        }`}
+                        className={`shift-tag mono${item.kind === "win" ? " is-win" : ""}`}
                       >
                         {item.label}
                       </span>
@@ -243,22 +254,6 @@ function ProfileInner() {
                         {item.serial}
                       </Link>
                       <span className="wrap-anywhere">{item.detail}</span>
-                    </div>
-
-                    <div className="shift-log-meta mono">
-                      {item.receipt && (
-                        <span className="muted" title={item.receipt}>
-                          {shortHash(item.receipt, 8, 4)}
-                        </span>
-                      )}
-                      <a
-                        href={explorerTxUrl(item.txHash)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="muted inline-link"
-                      >
-                        View tx
-                      </a>
                     </div>
                   </li>
                 ))}

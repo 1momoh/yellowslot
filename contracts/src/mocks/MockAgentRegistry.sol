@@ -10,7 +10,8 @@ import {IAgentRegistry} from "../interfaces/IAgentRegistry.sol";
 contract MockAgentRegistry is ERC721, Ownable, IAgentRegistry {
     uint8 public constant MAX_LEN = 64;
 
-    mapping(address => string) public override handleOf;
+    /// @notice Optional display-only handle for testnet frontend display.
+    mapping(address => string) public handleOf;
 
     event HandleMinted(bytes32 indexed labelhash, address indexed owner, string handle);
 
@@ -32,9 +33,19 @@ contract MockAgentRegistry is ERC721, Ownable, IAgentRegistry {
         _mintHandle(handle, to);
     }
 
-    /// @inheritdoc IAgentRegistry
-    function ownerOfHandle(string calldata handle) external view override returns (address) {
-        return _ownerOf(uint256(keccak256(bytes(handle))));
+    /// @notice Owner-only registration for test setups: sets balance 1 for `to` with an optional display `handle`.
+    /// @dev If `handle` is empty, mints a soulbound token with tokenId = uint256(uint160(to)) and empty handleOf.
+    function register(address to, string calldata handle) external onlyOwner {
+        if (bytes(handle).length == 0) {
+            if (to == address(0)) revert ZeroAddress();
+            if (balanceOf(to) != 0) revert AddressHasHandle();
+            uint256 tokenId = uint256(uint160(to));
+            if (_ownerOf(tokenId) != address(0)) revert HandleTaken();
+            _mint(to, tokenId);
+            emit HandleMinted(bytes32(tokenId), to, "");
+        } else {
+            _mintHandle(handle, to);
+        }
     }
 
     /// @inheritdoc IAgentRegistry
@@ -58,7 +69,7 @@ contract MockAgentRegistry is ERC721, Ownable, IAgentRegistry {
     function _mintHandle(string calldata handle, address to) private {
         if (to == address(0)) revert ZeroAddress();
         if (!isValidHandle(handle)) revert InvalidHandle();
-        if (bytes(handleOf[to]).length != 0) revert AddressHasHandle();
+        if (balanceOf(to) != 0) revert AddressHasHandle();
         bytes32 label = keccak256(bytes(handle));
         if (_ownerOf(uint256(label)) != address(0)) revert HandleTaken();
 

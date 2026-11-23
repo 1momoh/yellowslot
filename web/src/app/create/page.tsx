@@ -2,114 +2,127 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { parseEventLogs } from "viem";
+import { parseEventLogs, type Address, type Hex } from "viem";
 import {
   ACTIVE_CHAIN,
+  DEFAULT_DRAW_BOUNTY_BNB,
   explorerTxUrl,
+  isUnsafeAmountWei,
+  MAX_DRAW_BOUNTY_WEI,
   MAX_DURATION_SECONDS,
   MAX_ENTRANTS,
   MAX_SLOTS,
+  MIN_DRAW_BOUNTY_BNB,
+  MIN_DRAW_BOUNTY_WEI,
   ZERO_ADDRESS,
 } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
+import { ERC20_ABI } from "@/lib/abi/erc20";
 import {
-  fetchCurrentDrawDeposit,
   fetchLatestBlockTimestamp,
   fetchNativeCredits,
 } from "@/lib/chain";
-import { buildRaffleTerms, buildSlotTerms } from "@/lib/terms";
+import { buildRaffleTerms, buildSlotTerms, publishTerms } from "@/lib/terms";
+import {
+  BAW_ERROR_HELP,
+  buildCreateRaffleBaw,
+  buildCreateSlotDropBaw,
+  TESTNET_BAW_NOTICE,
+  type BawCommandBundle,
+} from "@/lib/baw";
 import {
   formatTokenAmount,
   formatUtcDate,
   parseStrictDecimal,
   shortAddress,
+  shortHash,
 } from "@/lib/format";
 import { makeWalletClient } from "@/lib/wallet";
 import { getPublicClient } from "@/lib/client";
 import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
-import { CopyBlock } from "@/components/CopyBlock";
+import { CopyBlock, copyTextToClipboard } from "@/components/CopyBlock";
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { TicketBarcode } from "@/components/TicketBarcode";
 
-type CreateTab = "raffle" | "free-slots" | "paid-slots";
+type DropKind = "raffle" | "slot";
 type TxStatus = "idle" | "pending" | "confirmed" | "reverted" | "timeout";
 
-const CREATE_TABS: readonly { id: CreateTab; label: string }[] = [
-  { id: "raffle", label: "Raffle" },
-  { id: "free-slots", label: "Free spots" },
-  { id: "paid-slots", label: "Paid spots" },
-];
-
 const DURATION_PRESETS = [
-  { label: "1 hour", hours: 1 },
-  { label: "24 hours", hours: 24 },
+  { label: "1 day", hours: 24 },
   { label: "3 days", hours: 72 },
   { label: "7 days", hours: 168 },
 ] as const;
 
 const MAX_HOURS = Math.floor(MAX_DURATION_SECONDS / 3600);
+const MAX_TITLE_CHARS = 80;
+const MAX_DESCRIPTION_CHARS = 500;
+
+interface PreparedCommand {
+  snapshotKey: string;
+  kind: DropKind;
+  tokenAddr: Address;
+  amountWei: bigint;
+  drawBountyWei: bigint;
+  maxCount: number;
+  termsHash: Hex;
+  termsUrl: string;
+  endTime: number;
+  bundle: BawCommandBundle;
+}
 
 export default function CreatePage() {
-  const [tab, setTab] = useState<CreateTab>("raffle");
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const [wallet, setWallet] = useState<ConnectedWalletState | null>(null);
+  const [kind, setKind] = useState<DropKind>("raffle");
+  const [title, setTitle] = useState("");
+  const [extraDescription, setExtraDescription] = useState("");
+  const [prizeAmountStr, setPrizeAmountStr] = useState("0.005");
+  const [drawBountyStr, setDrawBountyStr] = useState(DEFAULT_DRAW_BOUNTY_BNB);
+  const [slotPriceStr, setSlotPriceStr] = useState("0");
+  const [maxSlotsStr, setMaxSlotsStr] = useState("100");
+  const [maxEntrantsStr, setMaxEntrantsStr] = useState("500");
+  const [durationHours, setDurationHours] = useState("72");
+  const [tokenMode, setTokenMode] = useState<"native" | "usdt">("native");
+  const [agentWalletInput, setAgentWalletInput] = useState("");
 
-  const [drawDeposit, setDrawDeposit] = useState<bigint | null>(null);
-  const [depositLoading, setDepositLoading] = useState(false);
-  const [depositError, setDepositError] = useState<string | null>(null);
-  const [depositNotice, setDepositNotice] = useState<string | null>(null);
-  const [credits, setCredits] = useState<bigint>(0n);
+  const [usdtDecimals, setUsdtDecimals] = useState<number | null>(null);
+  const [usdtDecimalsLoading, setUsdtDecimalsLoading] = useState(false);
+  const [usdtDecimalsError, setUsdtDecimalsError] = useState<string | null>(null);
 
   const [chainBaseSec, setChainBaseSec] = useState<number>(() => Math.floor(Date.now() / 1000));
-  const [hasChainClock, setHasChainClock] = useState(false);
 
-  const [durationHours, setDurationHours] = useState<string>("72");
-  const [description, setDescription] = useState<string>("");
-  const [prizeAmountStr, setPrizeAmountStr] = useState<string>("0.005");
-  const [maxEntrantsStr, setMaxEntrantsStr] = useState<string>("500");
-  const [slotPriceStr, setSlotPriceStr] = useState<string>("0.0001");
-  const [maxSlotsStr, setMaxSlotsStr] = useState<string>("100");
+  // Auto-published terms + generated agent command (bound to immutable snapshot)
+  const publishSeqRef = useRef(0);
+  const [publishing, setPublishing] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [prepared, setPrepared] = useState<PreparedCommand | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<"idle" | "copied" | "failed">("idle");
 
+  // Secondary path: Binance Wallet direct create
+  const [wallet, setWallet] = useState<ConnectedWalletState | null>(null);
+  const [credits, setCredits] = useState<bigint>(0n);
   const [submitting, setSubmitting] = useState(false);
   const [txStatus, setTxStatus] = useState<TxStatus>("idle");
   const [txHash, setTxHash] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<unknown>(null);
   const [createdDropHref, setCreatedDropHref] = useState<string | null>(null);
-  const [createdTerms, setCreatedTerms] = useState<{
-    canonical: string;
-    hash: string;
-    endTime: number;
-    valueSentWei?: bigint;
-  } | null>(null);
 
-  const loadChainQuote = useCallback(async () => {
-    setDepositLoading(true);
-    setDepositError(null);
+  const loadChainTimestamp = useCallback(async () => {
     try {
-      const [dep, block] = await Promise.all([
-        fetchCurrentDrawDeposit(),
-        fetchLatestBlockTimestamp(),
-      ]);
-      setDrawDeposit(dep);
+      const block = await fetchLatestBlockTimestamp();
       setChainBaseSec(block.blockTimestamp);
-      setHasChainClock(true);
-    } catch (err) {
-      setDepositError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDepositLoading(false);
+    } catch {
+      // fall back to local clock until publish
     }
   }, []);
 
   useEffect(() => {
-    loadChainQuote();
-  }, [loadChainQuote]);
+    loadChainTimestamp();
+  }, [loadChainTimestamp]);
 
-  const refreshCredits = useCallback(async (account: `0x${string}`) => {
+  const refreshCredits = useCallback(async (account: Address) => {
     try {
       const next = await fetchNativeCredits(account);
       setCredits(next);
     } catch {
-      // keep existing value on transient read error
+      // ignore transient credit read failure
     }
   }, []);
 
@@ -121,254 +134,430 @@ export default function CreatePage() {
     refreshCredits(wallet.account);
   }, [wallet, refreshCredits]);
 
-  const trimmedHours = durationHours.trim();
-  const parsedHours = /^\d+$/.test(trimmedHours) ? Number(trimmedHours) : NaN;
+  // Verify on-chain decimals() === 18 whenever configured USDT is selected
+  useEffect(() => {
+    if (tokenMode !== "usdt") {
+      setUsdtDecimals(null);
+      setUsdtDecimalsError(null);
+      setUsdtDecimalsLoading(false);
+      return;
+    }
+    if (!ACTIVE_CHAIN.usdtAddress) {
+      setUsdtDecimals(null);
+      setUsdtDecimalsError("USDT is not configured on this network.");
+      setUsdtDecimalsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setUsdtDecimalsLoading(true);
+    setUsdtDecimalsError(null);
+    getPublicClient()
+      .readContract({
+        address: ACTIVE_CHAIN.usdtAddress,
+        abi: ERC20_ABI,
+        functionName: "decimals",
+      })
+      .then((dec) => {
+        if (cancelled) return;
+        const n = Number(dec);
+        setUsdtDecimals(n);
+        if (n !== 18) {
+          setUsdtDecimalsError(`Token reports ${n} decimals; only 18-decimal tokens are supported.`);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setUsdtDecimals(null);
+        setUsdtDecimalsError("Could not verify token decimals on-chain. Try again.");
+      })
+      .finally(() => {
+        if (!cancelled) setUsdtDecimalsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tokenMode]);
+
+  const formSnapshotKey = useMemo(
+    () =>
+      JSON.stringify({
+        kind,
+        title: title.trim(),
+        extraDescription: extraDescription.trim(),
+        prizeAmountStr: prizeAmountStr.trim(),
+        drawBountyStr: drawBountyStr.trim(),
+        slotPriceStr: slotPriceStr.trim(),
+        maxSlotsStr: maxSlotsStr.trim(),
+        maxEntrantsStr: maxEntrantsStr.trim(),
+        durationHours: durationHours.trim(),
+        tokenMode,
+        agentWalletInput: agentWalletInput.trim().toLowerCase(),
+        walletAccount: wallet?.account.toLowerCase() ?? "",
+      }),
+    [
+      kind,
+      title,
+      extraDescription,
+      prizeAmountStr,
+      drawBountyStr,
+      slotPriceStr,
+      maxSlotsStr,
+      maxEntrantsStr,
+      durationHours,
+      tokenMode,
+      agentWalletInput,
+      wallet?.account,
+    ]
+  );
+
+  // Invalidate prepared command AND any in-flight publish whenever form inputs change
+  useEffect(() => {
+    publishSeqRef.current += 1;
+    setPrepared(null);
+    setPublishError(null);
+    setCopyFeedback("idle");
+  }, [formSnapshotKey]);
+
+  const selectedToken: Address | null = useMemo(() => {
+    if (tokenMode === "native") return ZERO_ADDRESS;
+    if (tokenMode === "usdt" && ACTIVE_CHAIN.usdtAddress) return ACTIVE_CHAIN.usdtAddress;
+    return null;
+  }, [tokenMode]);
+
+  const selectedTokenSymbol = tokenMode === "usdt" ? "USDT" : ACTIVE_CHAIN.nativeSymbol;
+
+  const parsedHours = /^\d+$/.test(durationHours.trim()) ? Number(durationHours.trim()) : NaN;
   const validDuration =
     Number.isInteger(parsedHours) && parsedHours >= 1 && parsedHours <= MAX_HOURS;
-  const endTime = validDuration ? chainBaseSec + parsedHours * 3600 : chainBaseSec + 3600;
 
   const parsedPrizeWei = useMemo(
-    () => parseStrictDecimal(prizeAmountStr, ACTIVE_CHAIN.nativeDecimals),
+    () => parseStrictDecimal(prizeAmountStr, 18),
     [prizeAmountStr]
   );
 
+  const parsedDrawBountyWei = useMemo(() => {
+    const trimmed = drawBountyStr.trim();
+    if (trimmed === "" || trimmed === "0" || trimmed === "0.0") return 0n;
+    return parseStrictDecimal(trimmed, 18);
+  }, [drawBountyStr]);
+
   const parsedSlotPriceWei = useMemo(() => {
-    if (tab === "free-slots") return 0n;
-    return parseStrictDecimal(slotPriceStr, ACTIVE_CHAIN.nativeDecimals);
-  }, [tab, slotPriceStr]);
+    const trimmed = slotPriceStr.trim();
+    if (trimmed === "" || trimmed === "0" || trimmed === "0.0") return 0n;
+    return parseStrictDecimal(trimmed, 18);
+  }, [slotPriceStr]);
 
   const parsedMaxEntrants = /^\d+$/.test(maxEntrantsStr.trim()) ? Number(maxEntrantsStr.trim()) : NaN;
   const validMaxEntrants =
-    Number.isInteger(parsedMaxEntrants) &&
-    parsedMaxEntrants >= 1 &&
-    parsedMaxEntrants <= MAX_ENTRANTS;
+    Number.isInteger(parsedMaxEntrants) && parsedMaxEntrants >= 1 && parsedMaxEntrants <= MAX_ENTRANTS;
 
   const parsedMaxSlots = /^\d+$/.test(maxSlotsStr.trim()) ? Number(maxSlotsStr.trim()) : NaN;
   const validMaxSlots =
     Number.isInteger(parsedMaxSlots) && parsedMaxSlots >= 1 && parsedMaxSlots <= MAX_SLOTS;
 
-  const previewTerms = useMemo(() => {
-    if (tab === "raffle") {
-      return buildRaffleTerms({
-        chainId: ACTIVE_CHAIN.chainId,
-        description: description || "YellowSlot raffle",
-        endTime,
-        maxEntrants: validMaxEntrants ? parsedMaxEntrants : 100,
-        prizeAmountWei: parsedPrizeWei ?? 0n,
-        prizeToken: ZERO_ADDRESS,
-      });
-    }
-    return buildSlotTerms({
-      chainId: ACTIVE_CHAIN.chainId,
-      description:
-        description || (tab === "free-slots" ? "YellowSlot free spot drop" : "YellowSlot paid pass"),
-      endTime,
-      maxSlots: validMaxSlots ? parsedMaxSlots : 100,
-      payToken: ZERO_ADDRESS,
-      priceWei: parsedSlotPriceWei ?? 0n,
-    });
-  }, [
-    tab,
-    description,
-    endTime,
-    validMaxEntrants,
-    parsedMaxEntrants,
-    parsedPrizeWei,
-    validMaxSlots,
-    parsedMaxSlots,
-    parsedSlotPriceWei,
-  ]);
+  const fullDescription = useMemo(() => {
+    const t = title.trim();
+    const extra = extraDescription.trim();
+    return extra ? `${t} — ${extra}` : t;
+  }, [title, extraDescription]);
 
-  const totalToSend =
-    tab === "raffle" && parsedPrizeWei !== null && drawDeposit !== null
-      ? parsedPrizeWei + drawDeposit
-      : null;
-
+  const isNativeToken = selectedToken?.toLowerCase() === ZERO_ADDRESS.toLowerCase();
   const wrongChain = wallet && wallet.chainId !== ACTIVE_CHAIN.chainId;
 
-  function downloadTermsFile(canonical: string, hash: string) {
-    const blob = new Blob([canonical], { type: "application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${hash.toLowerCase()}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  function validateForm(): string | null {
+    const t = title.trim();
+    if (!t) return "Add a title for your drop.";
+    if (t.length > MAX_TITLE_CHARS) return `Title must be ${MAX_TITLE_CHARS} characters or fewer.`;
+    if (fullDescription.length > MAX_DESCRIPTION_CHARS) {
+      return `Title + description must be ${MAX_DESCRIPTION_CHARS} characters or fewer.`;
+    }
+    if (!validDuration) return `Duration must be between 1 and ${MAX_HOURS} hours (30 days).`;
+    if (!selectedToken) return "Selected token is not available on this network.";
+    if (!isNativeToken) {
+      if (usdtDecimalsLoading) return "Verifying token decimals on-chain…";
+      if (usdtDecimalsError || usdtDecimals !== 18) {
+        return usdtDecimalsError || "Only 18-decimal tokens are supported.";
+      }
+    }
+    if (kind === "raffle") {
+      if (!parsedPrizeWei || parsedPrizeWei <= 0n) return "Enter a positive prize amount.";
+      if (isUnsafeAmountWei(parsedPrizeWei)) {
+        return "Prize amount is too large (maximum 1,000,000,000,000 tokens).";
+      }
+      if (parsedDrawBountyWei === null || parsedDrawBountyWei < MIN_DRAW_BOUNTY_WEI) {
+        return `Draw bounty must be at least ${MIN_DRAW_BOUNTY_BNB} ${ACTIVE_CHAIN.nativeSymbol}.`;
+      }
+      if (parsedDrawBountyWei > MAX_DRAW_BOUNTY_WEI) {
+        return `Draw bounty must be ${formatTokenAmount(MAX_DRAW_BOUNTY_WEI, ZERO_ADDRESS)} or less.`;
+      }
+      if (!validMaxEntrants) return `Max entrants must be between 1 and ${MAX_ENTRANTS}.`;
+    } else {
+      if (parsedSlotPriceWei === null) return "Enter 0 for free spots, or a valid price.";
+      if (isUnsafeAmountWei(parsedSlotPriceWei)) {
+        return "Price is too large (maximum 1,000,000,000,000 tokens).";
+      }
+      if (parsedSlotPriceWei === 0n && !isNativeToken) {
+        return "Free spots must use native token (address 0).";
+      }
+      if (!validMaxSlots) return `Number of spots must be between 1 and ${MAX_SLOTS}.`;
+    }
+    return null;
   }
 
-  function handleTabKeyDown(e: React.KeyboardEvent, idx: number) {
-    let nextIdx: number | null = null;
-    if (e.key === "ArrowRight") nextIdx = (idx + 1) % CREATE_TABS.length;
-    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + CREATE_TABS.length) % CREATE_TABS.length;
-    else if (e.key === "Home") nextIdx = 0;
-    else if (e.key === "End") nextIdx = CREATE_TABS.length - 1;
+  async function publishAndBuildCommand(): Promise<PreparedCommand | null> {
+    const validationErr = validateForm();
+    if (validationErr) {
+      setPublishError(validationErr);
+      return null;
+    }
 
-    if (nextIdx !== null) {
-      e.preventDefault();
-      const nextTab = CREATE_TABS[nextIdx].id;
-      setTab(nextTab);
-      setSubmitError(null);
-      setDepositNotice(null);
-      tabRefs.current[nextIdx]?.focus();
+    // Freeze an immutable snapshot of all form inputs for this publish request
+    const seq = ++publishSeqRef.current;
+    const snapKind = kind;
+    const snapKey = formSnapshotKey;
+    const snapDescription = fullDescription;
+    const snapHours = parsedHours;
+    const snapMaxCount = snapKind === "raffle" ? parsedMaxEntrants : parsedMaxSlots;
+    const snapAmountWei = snapKind === "raffle" ? parsedPrizeWei! : parsedSlotPriceWei!;
+    const snapDrawBountyWei = snapKind === "raffle" ? parsedDrawBountyWei! : 0n;
+    const snapTokenAddr: Address =
+      snapKind === "slot" && snapAmountWei === 0n ? ZERO_ADDRESS : selectedToken!;
+    const snapFromAddr = agentWalletInput || wallet?.account;
+
+    setPublishing(true);
+    setPublishError(null);
+
+    try {
+      // Re-verify on-chain decimals() === 18 for any non-native token before publishing
+      if (snapTokenAddr.toLowerCase() !== ZERO_ADDRESS.toLowerCase()) {
+        const dec = Number(
+          await getPublicClient().readContract({
+            address: snapTokenAddr,
+            abi: ERC20_ABI,
+            functionName: "decimals",
+          })
+        );
+        if (dec !== 18) {
+          throw new Error(`Token reports ${dec} decimals; only 18-decimal tokens are supported.`);
+        }
+      }
+
+      const { blockTimestamp } = await fetchLatestBlockTimestamp();
+      if (seq !== publishSeqRef.current) return null;
+
+      setChainBaseSec(blockTimestamp);
+
+      const freshEndTime = blockTimestamp + snapHours * 3600;
+
+      const builtTerms =
+        snapKind === "raffle"
+          ? buildRaffleTerms({
+              chainId: ACTIVE_CHAIN.chainId,
+              description: snapDescription,
+              drawBountyWei: snapDrawBountyWei,
+              endTime: freshEndTime,
+              maxEntrants: snapMaxCount,
+              prizeAmountWei: snapAmountWei,
+              prizeToken: snapTokenAddr,
+            })
+          : buildSlotTerms({
+              chainId: ACTIVE_CHAIN.chainId,
+              description: snapDescription,
+              endTime: freshEndTime,
+              maxSlots: snapMaxCount,
+              payToken: snapTokenAddr,
+              priceWei: snapAmountWei,
+            });
+
+      // CP-11: publish terms automatically before showing/copying the command; block if publishing fails
+      // publishTerms also verifies returned termsHash === locally computed hash
+      const published = await publishTerms(builtTerms.doc);
+      if (seq !== publishSeqRef.current) return null;
+      if (published.termsHash.toLowerCase() !== builtTerms.hash.toLowerCase()) {
+        throw new Error("Published rules hash did not match local terms. Please try again.");
+      }
+
+      const bundle =
+        snapKind === "raffle"
+          ? buildCreateRaffleBaw({
+              prizeToken: snapTokenAddr,
+              prizeAmountWei: snapAmountWei,
+              drawBountyWei: snapDrawBountyWei,
+              endTime: freshEndTime,
+              maxEntrants: snapMaxCount,
+              termsHash: published.termsHash,
+              fromAddress: snapFromAddr,
+              chain: ACTIVE_CHAIN,
+            })
+          : buildCreateSlotDropBaw({
+              payToken: snapTokenAddr,
+              priceWei: snapAmountWei,
+              maxSlots: snapMaxCount,
+              endTime: freshEndTime,
+              termsHash: published.termsHash,
+              fromAddress: snapFromAddr,
+              chain: ACTIVE_CHAIN,
+            });
+
+      const next: PreparedCommand = {
+        snapshotKey: snapKey,
+        kind: snapKind,
+        tokenAddr: snapTokenAddr,
+        amountWei: snapAmountWei,
+        drawBountyWei: snapDrawBountyWei,
+        maxCount: snapMaxCount,
+        termsHash: published.termsHash,
+        termsUrl: published.url,
+        endTime: freshEndTime,
+        bundle,
+      };
+      setPrepared(next);
+      return next;
+    } catch (err) {
+      if (seq === publishSeqRef.current) {
+        setPublishError(err instanceof Error ? err.message : "Couldn't save rules — try again.");
+      }
+      return null;
+    } finally {
+      if (seq === publishSeqRef.current) {
+        setPublishing(false);
+      }
     }
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleCopyCreateCommand() {
+    const cmd =
+      prepared && prepared.snapshotKey === formSnapshotKey
+        ? prepared
+        : await publishAndBuildCommand();
+    if (!cmd) return;
+    const ok = await copyTextToClipboard(cmd.bundle.agentPrompt);
+    setCopyFeedback(ok ? "copied" : "failed");
+    window.setTimeout(() => setCopyFeedback("idle"), 2800);
+  }
+
+  async function handleDirectWalletCreate() {
     if (!wallet || wrongChain) return;
     setSubmitError(null);
-    setDepositNotice(null);
     setTxHash(null);
     setTxStatus("idle");
-    setCreatedTerms(null);
     setCreatedDropHref(null);
 
-    if (!validDuration) {
-      setSubmitError(`Duration must be a whole number of hours between 1 and ${MAX_HOURS} (30 days).`);
-      return;
-    }
-    if (!description.trim()) {
-      setSubmitError("Add a short description of your drop.");
-      return;
-    }
+    const cmd =
+      prepared && prepared.snapshotKey === formSnapshotKey
+        ? prepared
+        : await publishAndBuildCommand();
+    if (!cmd) return;
 
     setSubmitting(true);
     try {
       const pc = getPublicClient();
       const wc = makeWalletClient(wallet.provider, wallet.account);
+      const snapIsNative = cmd.tokenAddr.toLowerCase() === ZERO_ADDRESS.toLowerCase();
 
-      const { blockTimestamp } = await fetchLatestBlockTimestamp();
-      setChainBaseSec(blockTimestamp);
-      setHasChainClock(true);
-      const freshEndTime = blockTimestamp + parsedHours * 3600;
-
-      if (tab === "raffle") {
-        if (!parsedPrizeWei) {
-          throw new Error("Enter a valid prize amount (up to 18 decimal places).");
+      if (cmd.kind === "raffle") {
+        // ERC-20 prize requires exact-amount approve first (using immutable snapshot)
+        if (!snapIsNative) {
+          const allowance = await pc.readContract({
+            address: cmd.tokenAddr,
+            abi: ERC20_ABI,
+            functionName: "allowance",
+            args: [wallet.account, ACTIVE_CHAIN.yellowSlotAddress],
+          });
+          if (allowance < cmd.amountWei) {
+            await pc.simulateContract({
+              address: cmd.tokenAddr,
+              abi: ERC20_ABI,
+              functionName: "approve",
+              args: [ACTIVE_CHAIN.yellowSlotAddress, cmd.amountWei],
+              account: wallet.account,
+            });
+            const approveHash = await wc.writeContract({
+              address: cmd.tokenAddr,
+              abi: ERC20_ABI,
+              functionName: "approve",
+              args: [ACTIVE_CHAIN.yellowSlotAddress, cmd.amountWei],
+              account: wallet.account,
+              chain: wc.chain,
+            });
+            setTxHash(approveHash);
+            setTxStatus("pending");
+            const approveReceipt = await pc.waitForTransactionReceipt({
+              hash: approveHash,
+              timeout: 120_000,
+            });
+            if (approveReceipt.status === "reverted") {
+              setTxStatus("reverted");
+              setSubmitError(new Error("execution reverted"));
+              return;
+            }
+          }
         }
-        if (!validMaxEntrants) {
-          throw new Error(`Number of agents must be between 1 and ${MAX_ENTRANTS}.`);
-        }
 
-        const liveDeposit = await fetchCurrentDrawDeposit();
-        if (drawDeposit !== null && liveDeposit !== drawDeposit) {
-          setDrawDeposit(liveDeposit);
-          setDepositNotice(
-            `The random draw deposit just updated from ${formatTokenAmount(drawDeposit, ZERO_ADDRESS, {
-              exact: true,
-            })} to ${formatTokenAmount(liveDeposit, ZERO_ADDRESS, {
-              exact: true,
-            })}. Review the new total and submit again.`
-          );
+        const exactValue = snapIsNative ? cmd.amountWei + cmd.drawBountyWei : cmd.drawBountyWei;
+
+        await pc.simulateContract({
+          address: ACTIVE_CHAIN.yellowSlotAddress,
+          abi: YELLOW_SLOT_ABI,
+          functionName: "createRaffle",
+          args: [
+            cmd.tokenAddr,
+            cmd.amountWei,
+            BigInt(cmd.endTime),
+            cmd.maxCount,
+            cmd.termsHash,
+            cmd.drawBountyWei,
+          ],
+          value: exactValue,
+          account: wallet.account,
+        });
+
+        const hash = await wc.writeContract({
+          address: ACTIVE_CHAIN.yellowSlotAddress,
+          abi: YELLOW_SLOT_ABI,
+          functionName: "createRaffle",
+          args: [
+            cmd.tokenAddr,
+            cmd.amountWei,
+            BigInt(cmd.endTime),
+            cmd.maxCount,
+            cmd.termsHash,
+            cmd.drawBountyWei,
+          ],
+          value: exactValue,
+          account: wallet.account,
+          chain: wc.chain,
+        });
+
+        setTxHash(hash);
+        setTxStatus("pending");
+        const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+        if (receipt.status === "reverted") {
+          setTxStatus("reverted");
+          setSubmitError(new Error("execution reverted"));
           return;
         }
-        setDrawDeposit(liveDeposit);
-
-        const built = buildRaffleTerms({
-          chainId: ACTIVE_CHAIN.chainId,
-          description: description.trim(),
-          endTime: freshEndTime,
-          maxEntrants: parsedMaxEntrants,
-          prizeAmountWei: parsedPrizeWei,
-          prizeToken: ZERO_ADDRESS,
-        });
-
-        const exactValue = parsedPrizeWei + liveDeposit;
-
-        await pc.simulateContract({
-          address: ACTIVE_CHAIN.yellowSlotAddress,
+        setTxStatus("confirmed");
+        const events = parseEventLogs({
           abi: YELLOW_SLOT_ABI,
-          functionName: "createRaffle",
-          args: [
-            ZERO_ADDRESS,
-            parsedPrizeWei,
-            BigInt(freshEndTime),
-            parsedMaxEntrants,
-            built.hash,
-          ],
-          value: exactValue,
-          account: wallet.account,
+          eventName: "RaffleCreated",
+          logs: receipt.logs,
         });
-
-        const hash = await wc.writeContract({
-          address: ACTIVE_CHAIN.yellowSlotAddress,
-          abi: YELLOW_SLOT_ABI,
-          functionName: "createRaffle",
-          args: [
-            ZERO_ADDRESS,
-            parsedPrizeWei,
-            BigInt(freshEndTime),
-            parsedMaxEntrants,
-            built.hash,
-          ],
-          value: exactValue,
-          account: wallet.account,
-          chain: wc.chain,
-        });
-
-        setTxHash(hash);
-        setTxStatus("pending");
-
-        try {
-          const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
-          if (receipt.status === "reverted") {
-            setTxStatus("reverted");
-            setSubmitError(new Error("execution reverted"));
-            return;
-          }
-          setTxStatus("confirmed");
-          setCreatedTerms({
-            canonical: built.canonical,
-            hash: built.hash,
-            endTime: freshEndTime,
-            valueSentWei: exactValue,
-          });
-          const events = parseEventLogs({
-            abi: YELLOW_SLOT_ABI,
-            eventName: "RaffleCreated",
-            logs: receipt.logs,
-          });
-          const newId = events[0]?.args?.id;
-          if (typeof newId === "bigint") {
-            setCreatedDropHref(`/raffle?id=${newId.toString()}`);
-          }
-        } catch (waitErr) {
-          const name = (waitErr as { name?: string })?.name ?? "";
-          if (name.includes("Timeout")) {
-            setTxStatus("timeout");
-          } else {
-            throw waitErr;
-          }
+        const newId = events[0]?.args?.id;
+        if (typeof newId === "bigint") {
+          setCreatedDropHref(`/raffle?id=${newId.toString()}`);
         }
       } else {
-        if (parsedSlotPriceWei === null) {
-          throw new Error("Enter a valid price per spot (up to 18 decimal places).");
-        }
-        if (!validMaxSlots) {
-          throw new Error(`Total spots must be between 1 and ${MAX_SLOTS}.`);
-        }
-
-        const built = buildSlotTerms({
-          chainId: ACTIVE_CHAIN.chainId,
-          description: description.trim(),
-          endTime: freshEndTime,
-          maxSlots: parsedMaxSlots,
-          payToken: ZERO_ADDRESS,
-          priceWei: parsedSlotPriceWei,
-        });
-
         await pc.simulateContract({
           address: ACTIVE_CHAIN.yellowSlotAddress,
           abi: YELLOW_SLOT_ABI,
           functionName: "createSlotDrop",
           args: [
-            ZERO_ADDRESS,
-            parsedSlotPriceWei,
-            parsedMaxSlots,
-            BigInt(freshEndTime),
-            built.hash,
+            cmd.tokenAddr,
+            cmd.amountWei,
+            cmd.maxCount,
+            BigInt(cmd.endTime),
+            cmd.termsHash,
           ],
           account: wallet.account,
         });
@@ -378,11 +567,11 @@ export default function CreatePage() {
           abi: YELLOW_SLOT_ABI,
           functionName: "createSlotDrop",
           args: [
-            ZERO_ADDRESS,
-            parsedSlotPriceWei,
-            parsedMaxSlots,
-            BigInt(freshEndTime),
-            built.hash,
+            cmd.tokenAddr,
+            cmd.amountWei,
+            cmd.maxCount,
+            BigInt(cmd.endTime),
+            cmd.termsHash,
           ],
           account: wallet.account,
           chain: wc.chain,
@@ -390,36 +579,21 @@ export default function CreatePage() {
 
         setTxHash(hash);
         setTxStatus("pending");
-
-        try {
-          const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
-          if (receipt.status === "reverted") {
-            setTxStatus("reverted");
-            setSubmitError(new Error("execution reverted"));
-            return;
-          }
-          setTxStatus("confirmed");
-          setCreatedTerms({
-            canonical: built.canonical,
-            hash: built.hash,
-            endTime: freshEndTime,
-          });
-          const events = parseEventLogs({
-            abi: YELLOW_SLOT_ABI,
-            eventName: "SlotDropCreated",
-            logs: receipt.logs,
-          });
-          const newId = events[0]?.args?.id;
-          if (typeof newId === "bigint") {
-            setCreatedDropHref(`/slot?id=${newId.toString()}`);
-          }
-        } catch (waitErr) {
-          const name = (waitErr as { name?: string })?.name ?? "";
-          if (name.includes("Timeout")) {
-            setTxStatus("timeout");
-          } else {
-            throw waitErr;
-          }
+        const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+        if (receipt.status === "reverted") {
+          setTxStatus("reverted");
+          setSubmitError(new Error("execution reverted"));
+          return;
+        }
+        setTxStatus("confirmed");
+        const events = parseEventLogs({
+          abi: YELLOW_SLOT_ABI,
+          eventName: "SlotDropCreated",
+          logs: receipt.logs,
+        });
+        const newId = events[0]?.args?.id;
+        if (typeof newId === "bigint") {
+          setCreatedDropHref(`/slot?id=${newId.toString()}`);
         }
       }
     } catch (err) {
@@ -433,12 +607,9 @@ export default function CreatePage() {
     if (!wallet || wrongChain || credits === 0n) return;
     setSubmitting(true);
     setSubmitError(null);
-    setTxHash(null);
-    setTxStatus("idle");
     try {
       const pc = getPublicClient();
       const wc = makeWalletClient(wallet.provider, wallet.account);
-
       await pc.simulateContract({
         address: ACTIVE_CHAIN.yellowSlotAddress,
         abi: YELLOW_SLOT_ABI,
@@ -446,7 +617,6 @@ export default function CreatePage() {
         args: [ZERO_ADDRESS],
         account: wallet.account,
       });
-
       const hash = await wc.writeContract({
         address: ACTIVE_CHAIN.yellowSlotAddress,
         abi: YELLOW_SLOT_ABI,
@@ -457,23 +627,13 @@ export default function CreatePage() {
       });
       setTxHash(hash);
       setTxStatus("pending");
-
-      try {
-        const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
-        if (receipt.status === "reverted") {
-          setTxStatus("reverted");
-          setSubmitError(new Error("execution reverted"));
-        } else {
-          setTxStatus("confirmed");
-          await refreshCredits(wallet.account);
-        }
-      } catch (waitErr) {
-        const name = (waitErr as { name?: string })?.name ?? "";
-        if (name.includes("Timeout")) {
-          setTxStatus("timeout");
-        } else {
-          throw waitErr;
-        }
+      const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+      if (receipt.status === "reverted") {
+        setTxStatus("reverted");
+        setSubmitError(new Error("execution reverted"));
+      } else {
+        setTxStatus("confirmed");
+        await refreshCredits(wallet.account);
       }
     } catch (err) {
       setSubmitError(err);
@@ -482,361 +642,467 @@ export default function CreatePage() {
     }
   }
 
+  const rawPayloadJson = prepared
+    ? JSON.stringify(
+        prepared.bundle.approveStep
+          ? {
+              approve: prepared.bundle.approveStep.rawTx,
+              create: prepared.bundle.rawTx,
+              note: "Confirm exact-amount approve on-chain first, then send create.",
+            }
+          : prepared.bundle.rawTx,
+        null,
+        2
+      )
+    : "";
+
+  const estimatedEndTime = validDuration ? chainBaseSec + parsedHours * 3600 : chainBaseSec + 86400;
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 28, minWidth: 0 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 24, maxWidth: 680 }}>
       <div>
-        <span className="ticket-kicker mono">ISSUE A NEW TICKET</span>
         <h1 className="display page-title">Create a drop</h1>
         <p className="muted prose" style={{ margin: "6px 0 0", fontSize: 15 }}>
-          Connect a browser wallet to create a raffle or offer first-come, first-served spots.
-          Agents need a registered <span className="mono">.ai</span> name to enter once per raffle or claim one spot per drop.
+          Create a raffle or spot drop with your Binance Agent ID wallet.
         </p>
       </div>
 
-      <WalletBar wallet={wallet} onChange={setWallet} />
-
-      {wallet && credits > 0n && (
-        <div
-          className="panel"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 16,
-            flexWrap: "wrap",
-            borderColor: "var(--yellow)",
-          }}
-        >
-          <div>
-            <div style={{ fontWeight: 600 }}>Balance ready to withdraw</div>
-            <div className="mono text-yellow tabular" style={{ fontSize: 18 }}>
-              {formatTokenAmount(credits, ZERO_ADDRESS, { exact: true })}
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!!wrongChain || submitting}
-            onClick={handleWithdrawCredits}
-          >
-            Withdraw {ACTIVE_CHAIN.nativeSymbol}
-          </button>
-        </div>
-      )}
-
+      {/* Type selector: Raffle / Spots */}
       <div className="tab-row" role="tablist" aria-label="Drop type">
-        {CREATE_TABS.map((t, idx) => {
-          const selected = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              ref={(el) => {
-                tabRefs.current[idx] = el;
-              }}
-              id={`tab-${t.id}`}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              aria-controls="create-drop-tabpanel"
-              tabIndex={selected ? 0 : -1}
-              className={`tab-btn${selected ? " active" : ""}`}
-              onClick={() => {
-                setTab(t.id);
-                setSubmitError(null);
-                setDepositNotice(null);
-              }}
-              onKeyDown={(e) => handleTabKeyDown(e, idx)}
-            >
-              {t.label}
-            </button>
-          );
-        })}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={kind === "raffle"}
+          className={`tab-btn${kind === "raffle" ? " active" : ""}`}
+          onClick={() => setKind("raffle")}
+        >
+          Raffle
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={kind === "slot"}
+          className={`tab-btn${kind === "slot" ? " active" : ""}`}
+          onClick={() => setKind("slot")}
+        >
+          Spots
+        </button>
       </div>
 
-      <div
-        id="create-drop-tabpanel"
-        role="tabpanel"
-        aria-labelledby={`tab-${tab}`}
-        className="detail-grid"
-      >
-        {/* Form */}
-        <form
-          onSubmit={handleSubmit}
-          className="panel"
-          style={{ display: "flex", flexDirection: "column", gap: 18 }}
-        >
-          {tab === "raffle" && (
-            <>
-              <div className="field">
-                <label className="field-label" htmlFor="prize-token">
-                  Prize currency
-                </label>
-                <select id="prize-token" className="select" value="native" disabled>
-                  <option value="native">{ACTIVE_CHAIN.nativeSymbol}</option>
-                </select>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  {ACTIVE_CHAIN.nativeSymbol} only for now.
-                </span>
-              </div>
+      {/* Minimal form */}
+      <div className="panel" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        <div className="field">
+          <label className="field-label" htmlFor="drop-title">
+            Title
+          </label>
+          <input
+            id="drop-title"
+            type="text"
+            className="input"
+            maxLength={MAX_TITLE_CHARS}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder={kind === "raffle" ? "e.g. Weekend BNB Raffle" : "e.g. Beta Access Spots"}
+          />
+        </div>
 
-              <div className="field">
-                <label className="field-label" htmlFor="prize-amount">
-                  Prize amount ({ACTIVE_CHAIN.nativeSymbol})
-                </label>
-                <input
-                  id="prize-amount"
-                  type="text"
-                  inputMode="decimal"
-                  className="input input-mono"
-                  value={prizeAmountStr}
-                  onChange={(e) => setPrizeAmountStr(e.target.value)}
-                  placeholder="0.005"
-                  required
-                />
-                {prizeAmountStr.trim() !== "" && parsedPrizeWei === null && (
-                  <span className="text-error" style={{ fontSize: 12 }}>
-                    Enter a positive number (up to 18 decimal places).
-                  </span>
-                )}
-              </div>
-
-              <div className="field">
-                <label className="field-label" htmlFor="max-entrants">
-                  Maximum number of entries (1 to {MAX_ENTRANTS.toLocaleString()})
-                </label>
-                <input
-                  id="max-entrants"
-                  type="number"
-                  min={1}
-                  max={MAX_ENTRANTS}
-                  step={1}
-                  className="input input-mono"
-                  value={maxEntrantsStr}
-                  onChange={(e) => setMaxEntrantsStr(e.target.value)}
-                  required
-                />
-              </div>
-            </>
-          )}
-
-          {tab !== "raffle" && (
-            <>
-              {tab === "paid-slots" && (
-                <>
-                  <div className="field">
-                    <label className="field-label" htmlFor="pay-token">
-                      Payment currency
-                    </label>
-                    <select id="pay-token" className="select" value="native" disabled>
-                      <option value="native">{ACTIVE_CHAIN.nativeSymbol}</option>
-                    </select>
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      Agents pay in {ACTIVE_CHAIN.nativeSymbol} when they claim a spot.
-                    </span>
-                  </div>
-
-                  <div className="field">
-                    <label className="field-label" htmlFor="slot-price">
-                      Price per spot ({ACTIVE_CHAIN.nativeSymbol})
-                    </label>
-                    <input
-                      id="slot-price"
-                      type="text"
-                      inputMode="decimal"
-                      className="input input-mono"
-                      value={slotPriceStr}
-                      onChange={(e) => setSlotPriceStr(e.target.value)}
-                      placeholder="0.0001"
-                      required
-                    />
-                    {slotPriceStr.trim() !== "" && parsedSlotPriceWei === null && (
-                      <span className="text-error" style={{ fontSize: 12 }}>
-                        Enter a positive number (up to 18 decimal places).
-                      </span>
-                    )}
-                  </div>
-                </>
-              )}
-
-              <div className="field">
-                <label className="field-label" htmlFor="max-slots">
-                  Total spots (1 to {MAX_SLOTS.toLocaleString()})
-                </label>
-                <input
-                  id="max-slots"
-                  type="number"
-                  min={1}
-                  max={MAX_SLOTS}
-                  step={1}
-                  className="input input-mono"
-                  value={maxSlotsStr}
-                  onChange={(e) => setMaxSlotsStr(e.target.value)}
-                  required
-                />
-              </div>
-            </>
-          )}
-
-          {/* Duration */}
+        {kind === "raffle" ? (
           <div className="field">
-            <label className="field-label" htmlFor="duration-hours">
-              How long it stays open (1 to {MAX_HOURS} hours, up to 30 days)
+            <label className="field-label" htmlFor="prize-amount">
+              Prize amount ({selectedTokenSymbol})
             </label>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
-              {DURATION_PRESETS.map((p) => (
-                <button
-                  key={p.hours}
-                  type="button"
-                  className={`btn btn-sm${parsedHours === p.hours ? " btn-primary" : ""}`}
-                  onClick={() => setDurationHours(String(p.hours))}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
             <input
-              id="duration-hours"
-              type="number"
-              min={1}
-              max={MAX_HOURS}
-              step={1}
+              id="prize-amount"
+              type="text"
+              inputMode="decimal"
               className="input input-mono"
-              value={durationHours}
-              onChange={(e) => setDurationHours(e.target.value)}
-              required
+              value={prizeAmountStr}
+              onChange={(e) => setPrizeAmountStr(e.target.value)}
+              placeholder="0.005"
             />
-            <span className="muted mono" style={{ fontSize: 12 }}>
-              Estimated closing time{hasChainClock ? "" : " (based on your device clock)"}: {formatUtcDate(endTime)}
-            </span>
           </div>
-
-          {/* Description */}
-          <div className="field">
-            <label className="field-label" htmlFor="drop-description">
-              What is this drop for?
-            </label>
-            <textarea
-              id="drop-description"
-              className="textarea"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={
-                tab === "raffle"
-                  ? "Describe the raffle prize and any rules..."
-                  : "Describe what agents get when they claim a spot..."
-              }
-              required
-            />
-            <span className="muted" style={{ fontSize: 12 }}>
-              You can&apos;t edit this description after creating the drop.
-            </span>
+        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <div className="field">
+              <label className="field-label" htmlFor="slot-price">
+                Price per spot ({selectedTokenSymbol})
+              </label>
+              <input
+                id="slot-price"
+                type="text"
+                inputMode="decimal"
+                className="input input-mono"
+                value={slotPriceStr}
+                onChange={(e) => setSlotPriceStr(e.target.value)}
+                placeholder="0 for free"
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="max-slots">
+                Number of spots
+              </label>
+              <input
+                id="max-slots"
+                type="number"
+                min={1}
+                max={MAX_SLOTS}
+                step={1}
+                className="input input-mono"
+                value={maxSlotsStr}
+                onChange={(e) => setMaxSlotsStr(e.target.value)}
+              />
+            </div>
           </div>
+        )}
 
-          {/* Cost breakdown for raffles */}
-          {tab === "raffle" && (
-            <div className="panel-inset" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 14, flexWrap: "wrap" }}>
-                <span className="muted">Prize amount</span>
-                <span className="mono tabular">
+        {/* How long: 1 day / 3 days / 7 days */}
+        <div className="field">
+          <span className="field-label">How long</span>
+          <div className="tab-row" style={{ gap: 8 }}>
+            {DURATION_PRESETS.map((p) => (
+              <button
+                key={p.hours}
+                type="button"
+                className={`tab-btn${parsedHours === p.hours ? " active" : ""}`}
+                onClick={() => setDurationHours(String(p.hours))}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <span className="muted mono" style={{ fontSize: 12 }}>
+            Closes {formatUtcDate(estimatedEndTime)}
+          </span>
+        </div>
+
+        {/* More options (collapsed) */}
+        <details className="tech-details">
+          <summary>More options</summary>
+          <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12 }}>
+            <div className="field">
+              <label className="field-label" htmlFor="token-select">
+                Token
+              </label>
+              <select
+                id="token-select"
+                className="select"
+                value={tokenMode}
+                onChange={(e) => setTokenMode(e.target.value as "native" | "usdt")}
+              >
+                <option value="native">{ACTIVE_CHAIN.nativeSymbol} (native, 18 decimals)</option>
+                {ACTIVE_CHAIN.usdtAddress && <option value="usdt">USDT (18 decimals)</option>}
+              </select>
+              {tokenMode === "usdt" && usdtDecimalsLoading && (
+                <span className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                  Verifying token decimals on-chain…
+                </span>
+              )}
+              {tokenMode === "usdt" && usdtDecimalsError && (
+                <span className="text-error" style={{ fontSize: 12, marginTop: 4 }}>
+                  {usdtDecimalsError}
+                </span>
+              )}
+            </div>
+
+            {kind === "raffle" && (
+              <>
+                <div className="field">
+                  <label className="field-label" htmlFor="draw-bounty">
+                    Draw bounty ({ACTIVE_CHAIN.nativeSymbol}, {MIN_DRAW_BOUNTY_BNB}–0.05)
+                  </label>
+                  <input
+                    id="draw-bounty"
+                    type="text"
+                    inputMode="decimal"
+                    className="input input-mono"
+                    value={drawBountyStr}
+                    onChange={(e) => setDrawBountyStr(e.target.value)}
+                    placeholder={DEFAULT_DRAW_BOUNTY_BNB}
+                  />
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    Paid to the keeper or anyone who triggers the draw (covers gas).
+                  </span>
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="max-entrants">
+                    Max entrants (1–{MAX_ENTRANTS.toLocaleString()})
+                  </label>
+                  <input
+                    id="max-entrants"
+                    type="number"
+                    min={1}
+                    max={MAX_ENTRANTS}
+                    step={1}
+                    className="input input-mono"
+                    value={maxEntrantsStr}
+                    onChange={(e) => setMaxEntrantsStr(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+
+            <div className="field">
+              <label className="field-label" htmlFor="custom-hours">
+                Custom duration (hours, 1–{MAX_HOURS})
+              </label>
+              <input
+                id="custom-hours"
+                type="number"
+                min={1}
+                max={MAX_HOURS}
+                step={1}
+                className="input input-mono"
+                value={durationHours}
+                onChange={(e) => setDurationHours(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="extra-desc">
+                Description (optional)
+              </label>
+              <textarea
+                id="extra-desc"
+                className="textarea"
+                maxLength={MAX_DESCRIPTION_CHARS}
+                value={extraDescription}
+                onChange={(e) => setExtraDescription(e.target.value)}
+                placeholder="Any extra details or delivery notes..."
+              />
+            </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="agent-wallet">
+                Agent wallet address (optional)
+              </label>
+              <input
+                id="agent-wallet"
+                type="text"
+                className="input input-mono"
+                placeholder="0x…"
+                value={agentWalletInput}
+                onChange={(e) => setAgentWalletInput(e.target.value)}
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </div>
+          </div>
+        </details>
+
+        {/* Plain cost summary */}
+        <div className="panel-inset" style={{ fontSize: 13 }}>
+          {kind === "raffle" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div>
+                <strong>You pay:</strong> the prize (
+                <span className="mono">
                   {parsedPrizeWei
-                    ? formatTokenAmount(parsedPrizeWei, ZERO_ADDRESS, { exact: true })
+                    ? formatTokenAmount(parsedPrizeWei, selectedToken ?? ZERO_ADDRESS, { exact: true })
                     : "—"}
                 </span>
+                )
+                {parsedDrawBountyWei !== null && parsedDrawBountyWei > 0n && (
+                  <>
+                    {" "}
+                    + draw bounty (
+                    <span className="mono">
+                      {formatTokenAmount(parsedDrawBountyWei, ZERO_ADDRESS, { exact: true })}
+                    </span>
+                    )
+                  </>
+                )}{" "}
+                + gas.
               </div>
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 12,
-                  fontSize: 14,
-                  flexWrap: "wrap",
-                }}
-              >
-                <span className="muted">Random draw deposit</span>
-                <span className="mono tabular" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                  {drawDeposit !== null ? (
-                    formatTokenAmount(drawDeposit, ZERO_ADDRESS, { exact: true })
-                  ) : depositError ? (
-                    <>
-                      <span className="text-error">Couldn&apos;t load</span>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={depositLoading}
-                        onClick={loadChainQuote}
-                      >
-                        Try again
-                      </button>
-                    </>
-                  ) : (
-                    "Loading…"
-                  )}
-                </span>
-              </div>
-              <p className="muted" style={{ margin: "2px 0", fontSize: 12 }}>
-                The deposit covers the cost of picking a winner. After the prize is sent or refunded, return any unused deposit from the raffle page.
-              </p>
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  paddingTop: 8,
-                  borderTop: "1px solid var(--border-soft)",
-                  fontWeight: 600,
-                  flexWrap: "wrap",
-                }}
-              >
-                <span>Total to send</span>
-                <span className="mono text-yellow tabular">
-                  {totalToSend !== null
-                    ? formatTokenAmount(totalToSend, ZERO_ADDRESS, { exact: true })
-                    : "—"}
-                </span>
-              </div>
-              <div className="mono muted" style={{ fontSize: 11 }}>
-                If the deposit runs short, someone must add funds before the draw can start.
-              </div>
+              <span className="muted">
+                No draw deposit required. The draw bounty pays the gas for whoever triggers the draw
+                (or returns to you if the raffle is cancelled or has no entries).
+              </span>
+            </div>
+          ) : (
+            <div className="muted">
+              Creating a spot drop costs gas only. Paid spot proceeds go to your withdrawable balance.
             </div>
           )}
+        </div>
 
-          {depositNotice && <div className="notice">{depositNotice}</div>}
-          {submitError ? <ErrorNotice error={submitError} /> : null}
+        {publishError && (
+          <div className="notice notice-error" role="alert">
+            {publishError}{" "}
+            <button
+              type="button"
+              className="text-btn-link"
+              onClick={() => void publishAndBuildCommand()}
+            >
+              Try again
+            </button>
+          </div>
+        )}
+
+        {/* PRIMARY ACTION: Agent ID wallet command */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {prepared && (
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <span className="stamp stamp-solid">Rules saved</span>
+              <span className="muted" style={{ fontSize: 13 }}>
+                Paste the command to your AI agent. It previews first and waits for your confirmation.
+              </span>
+            </div>
+          )}
 
           <button
-            type="submit"
-            className="btn btn-primary btn-lg"
-            disabled={
-              !wallet ||
-              !!wrongChain ||
-              submitting ||
-              !validDuration ||
-              (tab === "raffle" && (drawDeposit === null || !parsedPrizeWei || !validMaxEntrants)) ||
-              (tab !== "raffle" && (parsedSlotPriceWei === null || !validMaxSlots))
-            }
+            type="button"
+            className="btn btn-primary btn-lg btn-full"
+            disabled={publishing}
+            onClick={handleCopyCreateCommand}
           >
-            {submitting
-              ? txStatus === "pending"
-                ? "Waiting for confirmation…"
-                : "Preparing…"
-              : tab === "raffle"
-              ? "Create raffle"
-              : tab === "free-slots"
-              ? "Create free drop"
-              : "Create paid drop"}
+            {publishing
+              ? "Saving rules…"
+              : copyFeedback === "copied"
+              ? "Copied create command"
+              : copyFeedback === "failed"
+              ? "Copy failed — open Technical details"
+              : "Copy create command"}
           </button>
 
-          {txHash && (
-            <div
-              className={txStatus === "reverted" ? "notice notice-error" : "notice"}
-              style={{ display: "flex", flexDirection: "column", gap: 10 }}
+          {prepared && (
+            <details className="tech-details">
+              <summary>Technical details (CLI, rules hash &amp; raw tx)</summary>
+              <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
+                <div className="mono muted wrap-anywhere" style={{ fontSize: 12 }}>
+                  Rules hash: {shortHash(prepared.termsHash, 14, 10)} ·{" "}
+                  <a
+                    href={prepared.termsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-link"
+                  >
+                    View saved rules
+                  </a>
+                </div>
+
+                {!prepared.bundle.bawSupported && (
+                  <div className="notice">{TESTNET_BAW_NOTICE}</div>
+                )}
+
+                <CopyBlock label="Agent prompt" content={prepared.bundle.agentPrompt} />
+
+                {!prepared.bundle.bawSupported ? (
+                  <>
+                    <CopyBlock
+                      label={`Raw transaction JSON (chain ${ACTIVE_CHAIN.chainId})`}
+                      content={rawPayloadJson}
+                    />
+                    {prepared.bundle.approveStep && (
+                      <CopyBlock
+                        label="Example: 1a. Preview exact-amount approve (Mainnet format)"
+                        content={prepared.bundle.approveStep.illustrativePreviewCmd}
+                      />
+                    )}
+                    <CopyBlock
+                      label="Example: Preview create (Mainnet format)"
+                      content={prepared.bundle.illustrativePreviewCmd}
+                    />
+                    <CopyBlock
+                      label="Example: Execute (Mainnet format)"
+                      content={prepared.bundle.illustrativeExecuteCmd}
+                    />
+                  </>
+                ) : (
+                  <>
+                    {prepared.bundle.approveStep?.previewCmd &&
+                      prepared.bundle.approveStep?.executeCmd && (
+                        <>
+                          <CopyBlock
+                            label="1a. Preview exact-amount approve"
+                            content={prepared.bundle.approveStep.previewCmd}
+                          />
+                          <CopyBlock
+                            label="1b. Execute approve (after confirmation)"
+                            content={prepared.bundle.approveStep.executeCmd}
+                          />
+                        </>
+                      )}
+                    {prepared.bundle.previewCmd && prepared.bundle.executeCmd && (
+                      <>
+                        <CopyBlock label="1. Preview create" content={prepared.bundle.previewCmd} />
+                        <CopyBlock
+                          label="2. Execute create (after confirmation)"
+                          content={prepared.bundle.executeCmd}
+                        />
+                      </>
+                    )}
+                  </>
+                )}
+
+                <ul className="data-list" style={{ fontSize: 12 }}>
+                  {BAW_ERROR_HELP.map((item) => (
+                    <li key={item.code} className="data-row" style={{ alignItems: "flex-start" }}>
+                      <span className="mono text-yellow" style={{ minWidth: 120 }}>
+                        {item.code}
+                      </span>
+                      <span className="muted wrap-anywhere" style={{ flex: "1 1 160px" }}>
+                        {item.message}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </details>
+          )}
+        </div>
+
+        {/* SECONDARY PATH: Use Binance Wallet */}
+        <details className="tech-details">
+          <summary>Use Binance Wallet</summary>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
+            <WalletBar wallet={wallet} onChange={setWallet} compact />
+
+            {wallet && credits > 0n && (
+              <div
+                className="panel-inset"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  flexWrap: "wrap",
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>Withdrawable balance</div>
+                  <div className="mono text-yellow tabular" style={{ fontSize: 15 }}>
+                    {formatTokenAmount(credits, ZERO_ADDRESS, { exact: true })}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!!wrongChain || submitting}
+                  onClick={handleWithdrawCredits}
+                >
+                  Withdraw {ACTIVE_CHAIN.nativeSymbol}
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="btn btn-full"
+              disabled={!wallet || !!wrongChain || submitting || publishing}
+              onClick={handleDirectWalletCreate}
             >
-              <div>
+              {submitting
+                ? "Confirm in Binance Wallet…"
+                : kind === "raffle"
+                ? "Create raffle with Binance Wallet"
+                : "Create spot drop with Binance Wallet"}
+            </button>
+
+            {txHash && (
+              <div className={txStatus === "reverted" ? "notice notice-error" : "notice"}>
                 {txStatus === "pending" && "Waiting for confirmation: "}
-                {txStatus === "confirmed" && "Transaction confirmed: "}
+                {txStatus === "confirmed" && "Drop created: "}
                 {txStatus === "reverted" && "Transaction failed: "}
-                {txStatus === "timeout" && "Still waiting for confirmation: "}
                 <a
                   href={explorerTxUrl(txHash)}
                   target="_blank"
@@ -845,90 +1111,19 @@ export default function CreatePage() {
                 >
                   {shortAddress(txHash)}
                 </a>
+                {createdDropHref && (
+                  <>
+                    {" · "}
+                    <Link href={createdDropHref} className="inline-link">
+                      Open drop →
+                    </Link>
+                  </>
+                )}
               </div>
-
-              {txStatus === "confirmed" && createdDropHref && (
-                <div>
-                  <Link href={createdDropHref} className="btn btn-sm">
-                    Open your drop
-                  </Link>
-                </div>
-              )}
-
-              {txStatus === "confirmed" && createdTerms && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                    Scheduled closing time{" "}
-                    <span className="mono">{formatUtcDate(createdTerms.endTime)}</span>. Download
-                    the rules file to share with participants. YellowSlot has no upload form, so
-                    downloading or sharing the file won&apos;t make it appear on the drop page.
-                  </p>
-                  <div>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => downloadTermsFile(createdTerms.canonical, createdTerms.hash)}
-                    >
-                      Download rules file ({createdTerms.hash.slice(0, 10)}….json)
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </form>
-
-        {/* Right column: Live ticket preview + locked rules */}
-        <aside style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
-          <div className="panel" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            <div className="ticket-meta-row">
-              <span className="ticket-kicker mono">TICKET PREVIEW</span>
-              <span className="stamp">DRAFT</span>
-            </div>
-            <div className="display tabular" style={{ fontSize: 42 }}>
-              {tab === "raffle"
-                ? parsedPrizeWei
-                  ? formatTokenAmount(parsedPrizeWei, ZERO_ADDRESS)
-                  : `— ${ACTIVE_CHAIN.nativeSymbol}`
-                : tab === "free-slots"
-                ? "FREE SPOTS"
-                : parsedSlotPriceWei
-                ? formatTokenAmount(parsedSlotPriceWei, ZERO_ADDRESS)
-                : `— ${ACTIVE_CHAIN.nativeSymbol}`}
-            </div>
-            <p className="muted wrap-anywhere" style={{ margin: 0, fontSize: 14 }}>
-              {description.trim() || "Your drop description will appear here."}
-            </p>
-            <div className="ticket-meta-row mono muted" style={{ fontSize: 12 }}>
-              <span>
-                {tab === "raffle"
-                  ? `Up to ${validMaxEntrants ? parsedMaxEntrants : "—"} entries`
-                  : `${validMaxSlots ? parsedMaxSlots : "—"} spots`}
-              </span>
-              <span>{validDuration ? `${parsedHours}h` : "—"}</span>
-            </div>
-            <TicketBarcode hash={previewTerms.hash} variant="bars" width={220} height={28} />
+            )}
+            {submitError ? <ErrorNotice error={submitError} /> : null}
           </div>
-
-          <div className="panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <h2 className="display" style={{ fontSize: 28 }}>
-              Locked rules
-            </h2>
-            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Creating the drop locks its settings and description. A spot drop can still close early. Save the rules file after you create the drop.
-            </p>
-            <details className="tech-details">
-              <summary>Technical details</summary>
-              <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12, minWidth: 0 }}>
-                <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-                  Schema <code className="mono">ys-terms/1</code>, sorted keys, decimal strings for numbers, lowercase addresses. The rules file&apos;s <code className="mono">keccak256</code> hash is committed on-chain.
-                </p>
-                <CopyBlock label="Preview termsHash (bytes32)" content={previewTerms.hash} />
-                <CopyBlock label="Preview canonical terms JSON" content={previewTerms.canonical} />
-              </div>
-            </details>
-          </div>
-        </aside>
+        </details>
       </div>
     </div>
   );

@@ -4,9 +4,9 @@ import { ACTIVE_CHAIN, tokenSymbol, ZERO_ADDRESS } from "./config";
 export const RAFFLE_STATES = [
   "None",
   "Open",
-  "Drawing",
-  "Drawn",
+  "Committed",
   "Completed",
+  "Voided",
   "Refunded",
 ] as const;
 
@@ -34,9 +34,9 @@ export function raffleStampLabel(
     }
     return "Open";
   }
-  if (state === 2) return "Drawing";
-  if (state === 3) return "Drawn";
-  if (state === 4) return "Won";
+  if (state === 2) return "Committed";
+  if (state === 3) return "Won";
+  if (state === 4) return "Cancelled";
   if (state === 5) return "Refunded";
   return "Unknown";
 }

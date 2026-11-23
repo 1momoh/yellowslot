@@ -2,12 +2,13 @@ import { createWalletClient, custom, type Address, type WalletClient } from "vie
 import { bsc, bscTestnet } from "viem/chains";
 import { ACTIVE_CHAIN } from "./config";
 
-// TODO: Add WalletConnect support once a WalletConnect Cloud projectId is configured.
+export const BINANCE_WALLET_INSTALL_URL = "https://www.binance.com/en/web3wallet";
 
 export interface Eip1193Provider {
   request: (args: { method: string; params?: unknown[] | Record<string, unknown> }) => Promise<unknown>;
   on?: (event: string, listener: (...args: unknown[]) => void) => void;
   removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
+  isBinance?: boolean;
 }
 
 export interface DiscoveredWallet {
@@ -15,6 +16,8 @@ export interface DiscoveredWallet {
   name: string;
   icon?: string;
   provider: Eip1193Provider;
+  isBinance: boolean;
+  isTestnetFallback?: boolean;
 }
 
 interface Eip6963ProviderDetail {
@@ -30,37 +33,110 @@ interface Eip6963ProviderDetail {
 declare global {
   interface Window {
     ethereum?: Eip1193Provider;
+    binancew3w?: Eip1193Provider & { ethereum?: Eip1193Provider };
+    BinanceChain?: Eip1193Provider;
   }
 }
 
-export function discoverWallets(onUpdate: (wallets: DiscoveredWallet[]) => void): () => void {
+function isBinanceEip6963(detail: Eip6963ProviderDetail): boolean {
+  const rdns = (detail.info.rdns ?? "").toLowerCase();
+  return rdns.includes("binance") || Boolean(detail.provider?.isBinance);
+}
+
+function detectWindowBinanceProvider(): Eip1193Provider | null {
+  if (typeof window === "undefined") return null;
+  if (window.binancew3w?.ethereum && typeof window.binancew3w.ethereum.request === "function") {
+    return window.binancew3w.ethereum;
+  }
+  if (window.binancew3w && typeof window.binancew3w.request === "function") {
+    return window.binancew3w;
+  }
+  if (window.BinanceChain && typeof window.BinanceChain.request === "function") {
+    return window.BinanceChain;
+  }
+  if (window.ethereum?.isBinance && typeof window.ethereum.request === "function") {
+    return window.ethereum;
+  }
+  return null;
+}
+
+/**
+ * Discovers Binance Wallet specifically (via EIP-6963 rdns containing "binance",
+ * window.binancew3w, window.BinanceChain, or provider.isBinance).
+ * On testnet only, falls back to any available injected EIP-1193 provider labelled
+ * as a test wallet if Binance Wallet is not installed.
+ */
+export function discoverBinanceWallet(
+  onUpdate: (wallet: DiscoveredWallet | null) => void
+): () => void {
   if (typeof window === "undefined") return () => {};
 
-  const map = new Map<string, DiscoveredWallet>();
+  let binanceWallet: DiscoveredWallet | null = null;
+  let testnetFallback: DiscoveredWallet | null = null;
 
   const emit = () => {
-    const list = Array.from(map.values());
-    if (list.length === 0 && window.ethereum) {
-      list.push({
-        id: "injected-default",
-        name: "Browser wallet",
-        provider: window.ethereum,
-      });
+    if (binanceWallet) {
+      onUpdate(binanceWallet);
+      return;
     }
-    onUpdate(list);
+
+    const winBinance = detectWindowBinanceProvider();
+    if (winBinance) {
+      binanceWallet = {
+        id: "binance-wallet-window",
+        name: "Binance Wallet",
+        provider: winBinance,
+        isBinance: true,
+      };
+      onUpdate(binanceWallet);
+      return;
+    }
+
+    if (ACTIVE_CHAIN.isTestnet) {
+      if (testnetFallback) {
+        onUpdate(testnetFallback);
+        return;
+      }
+      if (window.ethereum && typeof window.ethereum.request === "function") {
+        onUpdate({
+          id: "testnet-injected",
+          name: "Test wallet",
+          provider: window.ethereum,
+          isBinance: false,
+          isTestnetFallback: true,
+        });
+        return;
+      }
+    }
+
+    onUpdate(null);
   };
 
   const handler = (event: Event) => {
     const customEvent = event as CustomEvent<Eip6963ProviderDetail>;
     const detail = customEvent.detail;
     if (!detail?.provider || !detail?.info?.uuid) return;
-    map.set(detail.info.uuid, {
-      id: detail.info.uuid,
-      name: detail.info.name,
-      icon: detail.info.icon,
-      provider: detail.provider,
-    });
-    emit();
+
+    if (isBinanceEip6963(detail)) {
+      binanceWallet = {
+        id: detail.info.uuid,
+        name: detail.info.name || "Binance Wallet",
+        icon: detail.info.icon,
+        provider: detail.provider,
+        isBinance: true,
+      };
+      emit();
+    } else if (ACTIVE_CHAIN.isTestnet && !testnetFallback) {
+      testnetFallback = {
+        id: detail.info.uuid,
+        name: detail.info.name || "Test wallet",
+        icon: detail.info.icon,
+        provider: detail.provider,
+        isBinance: false,
+        isTestnetFallback: true,
+      };
+      emit();
+    }
   };
 
   window.addEventListener("eip6963:announceProvider", handler);
@@ -137,7 +213,7 @@ export async function switchToActiveChain(provider: Eip1193Provider): Promise<{
           },
         ],
       });
-      // Adding the chain does not guarantee the provider switched to it
+      // Adding the chain does not mean the provider switched to it automatically
       const afterAdd = await readProviderState(provider);
       if (afterAdd.chainId !== ACTIVE_CHAIN.chainId) {
         await provider.request({

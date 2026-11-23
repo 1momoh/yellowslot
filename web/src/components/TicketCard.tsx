@@ -12,7 +12,7 @@ import { TicketBarcode } from "./TicketBarcode";
 
 function stampTone(label: string): string {
   if (label === "Open") return "stamp stamp-solid";
-  if (label === "Drawing" || label === "Drawn" || label === "Won") return "stamp";
+  if (label === "Committed" || label === "Won") return "stamp";
   return "stamp stamp-muted";
 }
 

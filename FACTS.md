@@ -11,9 +11,9 @@
 - Address: 0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F, contract `HandleRegistry`, solc 0.8.24, OZ ERC721 "SPACE ID Agent ID" / "AI".
 - Soulbound: `_update` reverts `Soulbound()` if token already exists; approve/setApprovalForAll revert. No burn function exists.
 - One handle per address (`AddressHasHandle`), one address per handle. tokenId = uint256(keccak256(bytes(handle))) (labelhash). Handles: [a-z0-9], length bounds.
-- Useful views: `balanceOf(address)`, `handleOf(address) returns (string)`, `ownerOfHandle(string) returns (address)`, `ownerOf(uint256)`.
+- Registry views on-chain: `balanceOf(address)` (used by YellowSlot's `IAgentRegistry`), `handleOf(address) returns (string)` (used off-chain for display only), `ownerOfHandle(string) returns (address)` (NOT used by YellowSlot), `ownerOf(uint256)`.
 - Minting: `register(handle, deadline, sig)` with a SPACE ID backend EIP-712 signature (msg.sender becomes owner), or `adminRegister(handle,to)` by owner.
-- Correct gate: `bytes(registry.handleOf(msg.sender)).length != 0` (or balanceOf(msg.sender)==1). Dedupe key: labelhash = keccak256(bytes(handleOf(msg.sender))), equivalent to per-address dedupe because tokens are immovable and one-per-address. The agent wallet itself (msg.sender) must make the call — no delegation exists in the registry.
+- YellowSlot on-chain gate (Round 2): `registry.balanceOf(msg.sender) > 0`. Dedupe key: `bytes32(uint256(uint160(msg.sender)))` (address-derived key; no `handleOf` call and no handle string stored or emitted on-chain). The agent wallet itself (`msg.sender`) must make the call — no delegation exists in the registry. *(Historical v1 prototype used `handleOf` + `keccak256(handle)`.)*
 - No testnet deployment known -> deploy a MockAgentRegistry (same interface) on BSC testnet; real address configurable via constructor/immutable.
 - Checked live: handleOf(0x65662E1107016059395278914750977BC903f90A) = "ofalamin", balanceOf = 1. That wallet is an EOA (no code).
 

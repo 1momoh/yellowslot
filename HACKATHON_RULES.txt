@@ -1,0 +1,241 @@
+This is a general announcement. Products and services referred to here may not be available in your region. Terms and conditions apply.&nbsp;
+Fellow Binancians,
+Binance Wallet, together with BNB Chain, is jointly hosting the Agent ID Hackathon. Developers may participate and explore innovative use cases for Agent ID in on-chain applications. Agent ID is the on-chain name of an Agentic Wallet, taking the form of name.ai. Each user can claim only one Agent ID, and it is non-transferable. Participating projects must be deployed on BNB Chain and actively use Agent ID. Both new and existing projects are eligible to submit.
+Submission Period: 2026-11-18 08:00 (UTC) to 2026-12-09 08:00 (UTC)
+Internal Review Period: 2026-12-09 08:00 (UTC) to 2026-12-17 08:00 (UTC)
+Public Review Period: 2026-12-17 08:00 (UTC) to 2026-12-20 08:00 (UTC)
+Submit Project NowHow to Participate:
+Refine your ideas and deploy your contract(s) on BNB Chain, complete source code verification on BscScan, and make the code publicly open-source.
+Integrate Agent ID into your product for real-world use cases, such as access control, payments, and identity.
+Submit your project name, website, contract address(es), Agent ID usage description, and other required materials during the Submission Period. No registration needed.
+During the Submission Period, actively guide Agent ID holders to interact with your project contract(s).
+Eligibility:
+Open to all Binance Wallet users, developers, and project teams. Individuals and teams may both participate.
+New and existing projects are eligible. For existing projects, only data generated during the Submission Period will be counted; historical data prior to the campaign is excluded.
+Participating projects must actively use Agent ID.
+Participating projects must have deployed smart contracts on BNB Chain with source code verified and open-sourced on BscScan.
+Must not violate any of the safety red lines set out in these rules.
+Reward Structure:
+The total rewards for this campaign is valued at 60,000 USDC, divided into two main parts: Project Awards and Community Promotion Campaign.
+I. Project Awards: 58,000 USDC
+Open to all eligible developers and project teams, the following two awards are available:
+1. Agent ID Ecosystem Pioneer Award
+Rewards will be given to projects that based on the organizers’ metrics genuinely drive the growth of the Agent ID ecosystem, based on a comprehensive ranking that considers factors, such as the number of interacting Agent ID addresses, transaction volume, or number of transactions.
+Rankings will be determined based on real on-chain data. During the Submission Period, Binance Wallet team will calculate weighted scores using metrics, such as the number of Agent ID holder addresses interacting with participating contracts, as well as the resulting transaction volume or transaction count. The top 10 projects will receive rewards.
+Eligible Projects’ Rankings
+ | Reward Per Project (in USDC)
+ | Total Reward Amount (in USDC)
+ | 
+1st Place
+ | 10,000
+ | 10,000
+ | 
+2nd Place
+ | 6,000
+ | 6,000
+ | 
+3rd Place
+ | 4,000
+ | 4,000
+ | 
+4th Place
+ | 3,000
+ | 3,000
+ | 
+5th Place
+ | 2,000
+ | 2,000
+ | 
+6th - 10th Places
+ | 800
+ | 4,000
+ | 
+Total
+ | -
+ | 29,000
+ | 
+Note: Only contract addresses submitted by participants (including token contracts) will be counted, and interacting addresses must be addresses that hold an Agent ID.
+2. Agent Application Innovation Award
+Rewards will be granted to outstanding projects that integrate Agent ID into real-world application scenarios and demonstrate innovation, as well as practical implementation value in the organizers’ opinion.
+Rankings will be determined based on judging panel scores. The panel will evaluate participating projects across multiple dimensions, including feasibility, practicality, innovation, and level of completion. The top 10 projects will receive rewards.
+Eligible Projects’ Rankings
+ | Reward Per Project (in USDC)
+ | Total Reward Amount (in USDC)
+ | 
+1st Place
+ | 10,000
+ | 10,000
+ | 
+2nd Place
+ | 6,000
+ | 6,000
+ | 
+3rd Place
+ | 4,000
+ | 4,000
+ | 
+4th Place
+ | 3,000
+ | 3,000
+ | 
+5th Place
+ | 2,000
+ | 2,000
+ | 
+6th - 10th Places
+ | 800
+ | 4,000
+ | 
+Total
+ | -
+ | 29,000
+ | 
+Eligibility: The product must already be live, with at least 30 Agent ID addresses having interacted with the participating contract(s) during the Submission Period.
+Notes:
+Each project may only receive one award.
+Winners of the above two award categories (20 projects in total) will each additionally receive one eligibility spot to claim a two-digit Agent ID. Higher-ranking projects will have priority in selection.
+Winning projects deemed exceptionally outstanding by the judging panel will be featured on the Binance Wallet Agentic Wallet ecosystem page and included in future Agent ID ecosystem campaigns.
+Agent Application Innovation Award Judging Rules
+Judging Panel&nbsp;
+The Innovation Award will be evaluated by a judging panel composed of representatives from Binance Wallet, BNB Chain, and related technical and ecosystem fields, who will assess projects that meet the eligibility requirements.
+Scoring Criteria
+The judging panel will use a 100-point system, evaluating projects across the following four dimensions:
+Dimension
+ | Weight
+ | Criteria
+ | 
+Agent ID Application Depth
+ | 30%
+ | Whether Agent ID is genuinely integrated into the product's core functionality and business flow, and whether it demonstrates real application value
+ | 
+Practicality &amp; Feasibility
+ | 25%
+ | Whether the project addresses a real need, and whether the use case is reasonable and feasible
+ | 
+Product Completion
+ | 25%
+ | Whether the product is live, with complete core features available for users to experience
+ | 
+Innovation
+ | 20%
+ | Whether the project explores new Agent ID use cases with differentiation and innovative value
+ | 
+Total
+ | 100%
+ | 
+ | 
+Evaluation Process
+Eligibility Review: Confirm that the project meets the participation requirements and the Innovation Award's minimum eligibility threshold.
+Project Evaluation: The judging panel evaluates and scores qualifying projects based on the unified scoring criteria.
+Result Confirmation: The judging panel determines the final award rankings based on total scores.
+Result Announcement: Binance Wallet team officially announces the winning projects and final results of the Innovation Award.
+If multiple projects receive the same final score, the judging panel will give priority to the project’s depth of Agent ID integration and product completion in making the final determination.
+Binance Wallet reserves the right to verify participant eligibility, project materials, and evaluation results. For clarity, the scoring criteria above is set out for informational purposes only. The judging panel reserves the right to solely determine final scores.&nbsp;
+II. Community Promotion Campaign: 2,000 USDC
+Agent Ecosystem Promotion Award
+We want to hear the real voice of the community! Focusing on projects participating in the Agent ID Hackathon, you can publish original content on X to share your views, project analysis, product experience, or application scenario insights, and engage with more community members on your observations and thoughts about the AI Agent ecosystem.
+How to Participate:
+Post original content on X sharing participating projects you like or support.
+Include the designated hashtags: #BinanceWalletHackathon and #AgenticWallet
+Submit your X link via the official campaign survey.
+Reward Mechanism:
+Binance Wallet team will select 20 winners from eligible participants to share the 2,000 USDC prize pool equally based on the quality of their X post.
+Campaign Rules:
+Participating projects must submit project information during the Submission Period.Each team may submit one project only.
+Participating projects must comply with the following safety red lines. Violation of any of the following will result in immediate disqualification:
+No web-based QR code login for Agentic Wallet. Projects must not allow users to scan QR codes or enter pairing codes on third-party websites to sign in, nor store users' login sessions on servers to place orders on users' behalf.
+For any operation involving user assets (transfers, trades, or approvals), the project’s skills must not contain prompts that attempt to bypass user transaction confirmation. Users must be able to see and confirm such actions themselves.
+No unauthorized asset transfers. This includes scheduled collection, automatic transfers to fixed addresses, bundled extra transfers in transactions, or soliciting unlimited approvals without the user's knowledge.
+Contracts must be open-source with disclosed owner permissions. Permissions such as minting, changing tax rates, pausing trading, freezing assets, or withdrawing user funds must be clearly documented.
+No impersonation of the Binance brand. Project names, token names, and domain names must not use "Binance" / "BNB" to impersonate the official brand.
+No collection of sensitive credentials. Projects must not collect users' seed phrases, private keys, API secrets, or pairing codes.
+Participating projects must not promise returns externally. Terms such as "passive income" or "automatic money-making" are prohibited.
+Products involving trading must display risk warnings on the page.
+Agent ID must not be packaged as a tool for "looking up other people's wallets by name."
+Binance Wallet reserves the right to disqualify projects exhibiting abnormal behavior, including but not limited to malicious volume manipulation, illegitimate mass account registration for interactions, or other activities showing signs of market manipulation.
+Developer Resources:
+Agent ID
+Resource
+ | Description
+ | 
+Agent ID Contract (BNB Chain)
+ | 0x60b9262456de011f7d15a54cdd8c48baaa8b022f.&nbsp;
+Contract name: SPACE ID Agent ID, Symbol: AI, Standard: ERC-721, Non-transferable
+ | 
+Check if an address holds an Agent ID
+ | Call balanceOf(address) on the contract; a return value greater than 0 indicates the address holds an Agent ID
+ | 
+Claim an Agent ID
+ | Can only be claimed within the Binance App: Wallet &gt; homepage banner &gt; Agent ID
+ | 
+Agentic Wallet
+Resource
+ | Link
+ | 
+Product Introduction
+ | https://web3.binance.com/en/dev-docs/products/agentic-wallet/introduction
+ | 
+Installation &amp; Login
+ | https://web3.binance.com/en/dev-docs/products/agentic-wallet/install
+ | 
+Skills
+ | https://github.com/binance/binance-skills-hub/tree/main/skills/binance-web3/binance-agentic-wallet
+ | 
+Binance Web3 Developer Docs (market data, trading, on-chain data APIs)
+ | https://web3.binance.com/en/dev-docs
+ | 
+Agent OS
+Resource
+ | Link
+ | 
+Agent OS Homepage
+ | https://www.binance.com/en/agent-os
+ | 
+Binance MCP Integration Docs
+ | https://developers.binance.com/en/docs/agent-native/mcp-server/agentic
+ | 
+BNB Agent Studio
+Resource
+ | Link
+ | 
+Official Docs
+ | https://docs.bnbchain.org/developer-kit/bnbchain-studio/
+ | 
+Quickstart
+ | https://docs.bnbchain.org/developer-kit/bnbchain-studio/quickstart/
+ | 
+About Binance Wallet:
+Binance Wallet is a self-custody crypto wallet, designed to empower users in the realm of decentralized finance (DeFi). Serving as a digital gateway to blockchain-based applications (dApps), it offers users a secure and streamlined mBNBod to manage their cryptocurrencies, execute token swaps across multiple chains, earn yields, and interact with a variety of blockchain platforms. For more information, please refer to this page.&nbsp;
+About Agent OS:
+Binance Agent OS is a developer platform under the Binance Intelligence architecture that connects compatible AI applications and Agents to Binance-supported features through user-controllable permissions.
+Binance Agent OS integrates Binance APIs, Binance Wallet Agentic Hub, Binance x402, Binance Skill Hub, and support for the Model Context Protocol (MCP) into a more cohesive ecosystem serving developers, users, and the broader industry. This release reflects Binance's commitment to building infrastructure for agentic crypto experiences and lays the foundation for continued expansion of agentic skills, wallet capabilities, and developer tools.
+For More Information:
+Introducing Binance Wallet (Web): A Faster, Smarter Trading Experience Right on Your Desktop
+What Is Binance Wallet (Web) and How to Use It
+What Is Binance Wallet (APP) and How Does It Work&nbsp;
+What Is a Keyless Wallet and Why Do I Need to Back It Up
+Frequently Asked Questions on Binance Wallet
+Introducing Binance Agent OS
+Terms and Conditions:
+These terms and conditions (“Activity Terms”) govern users’ participation in the activity above (“Activity”). By participating in this Activity, users agree to these Activity Terms, and the following additional terms: (a) Binance Terms and Conditions for Prize Promotions; (b) Binance Wallet Terms; and (c) Binance Privacy Notice; all of which are incorporated by reference into these terms and conditions.&nbsp;
+In the case of any inconsistency or conflict between these Promotion Terms, and any other incorporated terms, the provisions of these Promotion Terms shall prevail, followed by the  following in this order of precedence, and to the extent of such conflict: (a) Binance Terms and Conditions for Prize Promotions; (b) Binance Wallet Terms of Use; and (c) Binance Wallet Privacy Notice.
+Only users who maintain an active Binance Account on the Binance Platform are eligible to participate in this Campaign. Tokens will not be distributed to users who delete or deactivate their Binance Wallets and/or their Binance Accounts on the Binance Platform.
+Reward Distribution:
+After the submission period ends, an 8-day review period will follow, followed by a 3-day public announcement period.
+Rewards will be distributed within 14 business days after the public announcement period ends to eligible winning projects. Rewards will be sent to the reward receiving address provided during project submission.
+If users discover any cheating behavior after the event begins and before the public announcement period ends, they may report it via email (audit@binance.com) or through the risk reporting channel. Upon verification, the reporter will receive a corresponding reward.
+Binance reserves the right of final determination regarding winners and leaderboard rankings in case of any disputes.
+If Binance Wallet determines that a user has violated the Binance Wallet Terms of Use, tampered with Binance Wallet program code, or used other software to interfere with the operation of Binance Wallet program code, Binance Wallet reserves the right to cancel that user's reward eligibility.
+Users may interact with Third-Party Services and dApps and through this Promotion. Third-Party Service Providers operate independently and may have different security standards, operational practices, and regulatory compliance. Binance Wallet does not control or guarantee the performance, security, or reliability of these Third-Parties. Users are responsible to conduct their own independent research to ensure the Third-Party Service is suitable for them.
+Binance Wallet reserves the right to disqualify a user’s reward eligibility if Binance Wallet determines that the user has breached the Binance Wallet Terms of Use, tampered with Binance Wallet program code, or interfered with the operation of Binance Wallet program code with other software.
+Binance reserves the right to interpret, modify, or change these terms and conditions at any time at its sole discretion without prior notice, including but not limited to canceling, extending, terminating, or suspending the Event, adjusting eligibility terms and criteria, changing the selection and number of winners, and adjusting the timing of any related operations. All participants must comply with such modifications.
+There may be discrepancies in the translated version of this original article in English. Please reference this original version for the latest or most accurate information where any discrepancies may arise.
+Thank you for your support!
+Binance Team
+2026-11-18
+Disclaimer: The Binance Wallet Services are offered by Binance Barbados Limited, and involve the provision of unregulated, third-party services, which are not supervised by the Financial Services Regulatory Authority of the Abu Dhabi Global Market, or any other regulatory authority. The Agentic Wallet is a dedicated Keyless Wallet in which AI agents are enabled to interact with Binance Wallet services on a user's behalf. Users are solely responsible for configuring agent permissions, setting appropriate limits, and monitoring agent activity. Agentic Wallet uses artificial intelligence (AI) to automate actions on your behalf and to provide information and recommendations. This includes automated decision making that may significantly affect your account and transactions. AI outputs may be inaccurate, incomplete, or unsuitable for your needs. By selecting "I agree" and enabling this feature, you acknowledge that your inputs, instructions, and related data will be processed to provide these AI-enabled features. Use of the Agentic Wallet involves inherent risks associated with automated, AI-driven decision-making, including the potential for unintended transactions, errors, or losses arising from agent behavior within the scope of permissions users have granted. Binance Wallet does not guarantee the accuracy, reliability, or outcomes of any actions taken by an AI agent operating through the Agentic Wallet. The Agentic Wallet utilizes Secure Auto Sign technology, which, once authorised, allows transactions to execute without individual transaction confirmations. The Agentic Wallet operates as an isolated wallet, separate from your existing Binance MPC Wallet. Binance Wallet assumes no liability for losses resulting from agent errors, unauthorized access, or misuse. Digital asset prices are volatile, and investments may lose value. Seek independent advice before investing. This is not financial advice. See our Terms of Use and Risk Warning .
+
+--- Community post / submission form terms (from the user) ---
+- Submitter must have a KYC'd Binance UID.
+- Public X (Twitter) post about the project, account must be public.
+- Post must include the hashtags #BinanceWalletHackathon and #AgenticWallet.

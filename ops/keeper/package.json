@@ -1,0 +1,17 @@
+{
+  "name": "yellowslot-keeper",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Permissionless future-block draw keeper for YellowSlot raffles on BNB Chain.",
+  "scripts": {
+    "start": "node keeper.mjs",
+    "check": "node --check keeper.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "viem": "^2.21.0"
+  }
+}

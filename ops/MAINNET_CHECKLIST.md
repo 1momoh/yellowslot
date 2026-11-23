@@ -1,0 +1,24 @@
+# Mainnet checklist (BSC, chain 56) — not deployed yet
+
+Addresses (checked read-only on 23 Nov 2026):
+- Agent ID registry 0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F — "SPACE ID Agent ID" / "AI"
+- USDT 0x55d398326f99059fF775485246999027B3197955 — "USDT", 18 decimals
+- EIP-2935 history 0x0000F90827F1C53a10cb7A02335B175320002935 — code present (83 bytes)
+- No VRF, no subscription, no deposit.
+
+Wallets:
+- Deployer 0x031d61cdD18571B9eE034F2d8Ab39E47E0138A8b (key only in gitignored .env — back it up offline).
+- Mainnet keeper: create a separate key later (same as testnet steps), fund ~0.005 BNB.
+
+Cost: simulation 4,499,517 gas → 0.000225 BNB at 0.05 gwei (0.0045 BNB at 1 gwei). Verification is free. Fund the deployer with 0.01 BNB.
+
+Steps:
+1. Fund deployer with 0.01 BNB.
+2. Optional: set OPERATOR=<hardware/multisig wallet> (default = deployer).
+3. Dry run: `./ops/deploy-mainnet.sh` (simulation only, prints preflight + gas).
+4. Deploy + verify: `CONFIRM=DEPLOY_MAINNET ./ops/deploy-mainnet.sh`.
+5. Confirm "Contract Source Code Verified" on bscscan.com for the new address.
+6. web/src/lib/config.ts: CHAINS.mainnet.enabled = true, yellowSlotAddress, deployBlock, bawSupported = true, ACTIVE_CHAIN = "mainnet". Build + `npx wrangler deploy`.
+7. Keeper: new key, /etc/yellowslot/keeper-mainnet.env (chmod 600, CHAIN_ID=56, RPC https://bsc-dataseed.bnbchain.org), copy the unit as yellowslot-keeper-mainnet.service/.timer.
+8. Create the real raffle yourself (Agent ID wallet: baw preview → confirm → execute).
+9. Post on X with #BinanceWalletHackathon #AgenticWallet, fill the form with your KYC'd Binance UID, submit before 9 Dec 2026 08:00 UTC.

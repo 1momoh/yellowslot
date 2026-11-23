@@ -213,22 +213,21 @@ export const AGENT_REGISTRY_ABI = [
  },
  {
   "type": "function",
-  "name": "ownerOfHandle",
+  "name": "register",
   "inputs": [
+   {
+    "name": "to",
+    "type": "address",
+    "internalType": "address"
+   },
    {
     "name": "handle",
     "type": "string",
     "internalType": "string"
    }
   ],
-  "outputs": [
-   {
-    "name": "",
-    "type": "address",
-    "internalType": "address"
-   }
-  ],
-  "stateMutability": "view"
+  "outputs": [],
+  "stateMutability": "nonpayable"
  },
  {
   "type": "function",

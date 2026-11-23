@@ -2,7 +2,7 @@
 # testnet helper: sourced env, never prints keys
 export PATH=$HOME/.foundry/bin:$PATH
 cd ~/yellowslot; set -a; . ./.env; set +a
-R=$BSC_TESTNET_RPC; REG=0x80991ec8a81885fB31260589c706BB6b2D8e4793; YS=0x54D5AFF35924619fe756d1C9A2217e31db7D11BA
+R=$BSC_TESTNET_RPC; REG=0xeff73691138145eb621c8Df309bF8C0Aff69ba1b; YS=0x2a999286Aa06C25A9015a9F9376c854597Febb80
 G=(--gas-price 1000000000 --legacy --rpc-url $R)
 snd(){ # snd KEYVAR args...
   local k=$1; shift

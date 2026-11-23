@@ -20,7 +20,7 @@ export function getRaffleStatus(
   nowSec: number,
   paused = false
 ): DropDisplayStatus {
-  if (r.state === 4) {
+  if (r.state === 3) {
     return {
       isOpen: false,
       isPaused: false,
@@ -28,7 +28,20 @@ export function getRaffleStatus(
       stamp: "Won",
       closingLabel: "Entries closed",
       panelHeading: "Entries are closed",
-      panelMessage: "This raffle has ended and the winner has been paid.",
+      panelMessage:
+        "This raffle is settled. If direct transfer failed, the winner can withdraw from their balance.",
+    };
+  }
+  if (r.state === 4) {
+    return {
+      isOpen: false,
+      isPaused: false,
+      isEnded: true,
+      stamp: "Cancelled",
+      closingLabel: "Cancelled",
+      panelHeading: "Cancelled — draw window expired",
+      panelMessage:
+        "Nobody ran the draw before the reveal window ended. The prize and draw bounty were returned to the creator (or credited to withdraw from their balance).",
     };
   }
   if (r.state === 5) {
@@ -38,19 +51,9 @@ export function getRaffleStatus(
       isEnded: true,
       stamp: "Refunded",
       closingLabel: "Refunded",
-      panelHeading: "Raffle refunded",
-      panelMessage: "This raffle was refunded to the creator and is no longer accepting entries.",
-    };
-  }
-  if (r.state === 3) {
-    return {
-      isOpen: false,
-      isPaused: false,
-      isEnded: true,
-      stamp: "Drawn",
-      closingLabel: "Entries closed",
-      panelHeading: "Entries are closed",
-      panelMessage: "A winner has been picked and is awaiting prize delivery.",
+      panelHeading: "Refunded — no entries",
+      panelMessage:
+        "No one entered before the deadline. The prize and draw bounty were returned to the creator (or credited to withdraw from their balance).",
     };
   }
   if (r.state === 2) {
@@ -58,10 +61,10 @@ export function getRaffleStatus(
       isOpen: false,
       isPaused: false,
       isEnded: true,
-      stamp: "Drawing",
-      closingLabel: "Entries closed",
-      panelHeading: "Entries are closed",
-      panelMessage: "The random winner draw is in progress.",
+      stamp: "Committed",
+      closingLabel: "Entries locked",
+      panelHeading: "Entries are locked",
+      panelMessage: "Entries are locked and waiting for the future-block draw.",
     };
   }
   if (r.state !== 1) {
@@ -83,7 +86,7 @@ export function getRaffleStatus(
       stamp: "Awaiting draw",
       closingLabel: "Entries closed",
       panelHeading: "Entries are closed",
-      panelMessage: "The entry window has closed. Anyone can start the random draw.",
+      panelMessage: "The entry window has closed. Anyone can lock entries to start the draw.",
     };
   }
   if (r.entrants >= r.maxEntrants) {
@@ -94,9 +97,7 @@ export function getRaffleStatus(
       stamp: "Full",
       closingLabel: "Full",
       panelHeading: "Raffle is full",
-      panelMessage: `All entry spots for this raffle have been taken. The draw can start after ${formatUtcDate(
-        r.endTime
-      )}.`,
+      panelMessage: "All entry spots have been taken. Anyone can lock entries to start the draw now.",
     };
   }
   if (paused) {

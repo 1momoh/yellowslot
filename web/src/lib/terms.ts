@@ -1,14 +1,16 @@
 import { keccak256, type Hex } from "viem";
+import { MAX_DRAW_BOUNTY_WEI, MIN_DRAW_BOUNTY_WEI } from "./config";
 
 export interface RaffleTermsDoc {
   chainId: string;
   description: string;
+  drawBounty: string;
   endTime: string;
   maxEntrants: string;
   prizeAmount: string;
   prizeToken: string;
   schema: "ys-terms/1";
-  winnerMethod: "chainlink-vrf-v2.5";
+  winnerMethod: "future-blockhash-v1";
 }
 
 export interface SlotTermsDoc {
@@ -27,6 +29,7 @@ export type ExpectedTermsFields =
   | {
       kind: "raffle";
       chainId: number;
+      drawBounty: bigint;
       endTime: number;
       maxEntrants: number;
       prizeAmount: bigint;
@@ -62,6 +65,7 @@ export function canonicalizeJson(value: unknown): string {
 export function buildRaffleTerms(input: {
   chainId: number;
   description: string;
+  drawBountyWei: bigint;
   endTime: number;
   maxEntrants: number;
   prizeAmountWei: bigint;
@@ -70,12 +74,13 @@ export function buildRaffleTerms(input: {
   const doc: RaffleTermsDoc = {
     chainId: String(input.chainId),
     description: input.description.trim(),
+    drawBounty: input.drawBountyWei.toString(),
     endTime: String(input.endTime),
     maxEntrants: String(input.maxEntrants),
     prizeAmount: input.prizeAmountWei.toString(),
     prizeToken: input.prizeToken.toLowerCase(),
     schema: "ys-terms/1",
-    winnerMethod: "chainlink-vrf-v2.5",
+    winnerMethod: "future-blockhash-v1",
   };
   const canonical = canonicalizeJson(doc);
   const hash = hashTermsString(canonical);
@@ -111,6 +116,32 @@ export function hashTermsBytes(bytes: Uint8Array): Hex {
 export function hashTermsString(canonical: string): Hex {
   const encoder = new TextEncoder();
   return keccak256(encoder.encode(canonical));
+}
+
+export async function publishTerms(doc: TermsDoc): Promise<{ termsHash: Hex; url: string }> {
+  const canonical = canonicalizeJson(doc);
+  const localHash = hashTermsString(canonical).toLowerCase() as Hex;
+  const res = await fetch("/api/terms", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: canonical,
+  });
+  let body: { termsHash?: string; url?: string; error?: string } | null = null;
+  try {
+    body = (await res.json()) as { termsHash?: string; url?: string; error?: string };
+  } catch {
+    body = null;
+  }
+  if (!res.ok || !body?.termsHash || !body?.url) {
+    throw new Error(body?.error || `Couldn't save rules (HTTP ${res.status}).`);
+  }
+  if (body.termsHash.toLowerCase() !== localHash) {
+    throw new Error("Published rules hash did not match the form contents. Please try again.");
+  }
+  return {
+    termsHash: localHash,
+    url: body.url,
+  };
 }
 
 export interface TermsVerificationResult {
@@ -168,7 +199,8 @@ function validateTermsDocument(
     }
 
     if (expected.kind === "raffle") {
-      if (parsed.winnerMethod !== "chainlink-vrf-v2.5") diffs.push("winnerMethod");
+      if (parsed.winnerMethod !== "future-blockhash-v1") diffs.push("winnerMethod");
+      if (parsed.drawBounty !== expected.drawBounty.toString()) diffs.push("drawBounty");
       if (parsed.maxEntrants !== String(expected.maxEntrants)) diffs.push("maxEntrants");
       if (parsed.prizeAmount !== expected.prizeAmount.toString()) diffs.push("prizeAmount");
       if (
@@ -189,11 +221,17 @@ function validateTermsDocument(
     }
   } else {
     // Generic schema scalar check when no expected drop fields are supplied
+    const drawBountyValid =
+      typeof parsed.drawBounty === "string" &&
+      /^(0|[1-9]\d*)$/.test(parsed.drawBounty) &&
+      BigInt(parsed.drawBounty) >= MIN_DRAW_BOUNTY_WEI &&
+      BigInt(parsed.drawBounty) <= MAX_DRAW_BOUNTY_WEI;
     const isRaffleShape =
       typeof parsed.maxEntrants === "string" &&
       typeof parsed.prizeAmount === "string" &&
       typeof parsed.prizeToken === "string" &&
-      parsed.winnerMethod === "chainlink-vrf-v2.5";
+      drawBountyValid &&
+      parsed.winnerMethod === "future-blockhash-v1";
     const isSlotShape =
       typeof parsed.maxSlots === "string" &&
       typeof parsed.price === "string" &&
@@ -287,7 +325,7 @@ export async function fetchAndVerifyTerms(
         let raw = "";
         let utf8Valid = true;
         try {
-          raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+          raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
         } catch {
           utf8Valid = false;
           raw = new TextDecoder("utf-8").decode(bytes);

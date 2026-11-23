@@ -12,3 +12,4 @@ web/out/
 web/.next/
 web/.wrangler/
 web/tsconfig.tsbuildinfo
+*.out

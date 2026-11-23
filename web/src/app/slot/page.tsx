@@ -3,9 +3,14 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ACTIVE_CHAIN, explorerAddressUrl, explorerTxUrl } from "@/lib/config";
+import { ACTIVE_CHAIN, explorerTxUrl } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
-import { fetchSlotDetail, type SlotDetail } from "@/lib/chain";
+import {
+  fetchCachedSlotPreview,
+  fetchSlotDetail,
+  type SlotDetail,
+  type SlotDropSummary,
+} from "@/lib/chain";
 import {
   displayHandle,
   formatSerial,
@@ -35,9 +40,17 @@ function SlotDetailInner() {
   const slotId = parsePositiveBigIntId(idParam);
   const slotIdKey = slotId?.toString() ?? "";
 
+  const [preview, setPreview] = useState<{
+    slot: SlotDropSummary;
+    paused: boolean;
+    blockTimestamp: number;
+  } | null>(null);
   const [slot, setSlot] = useState<SlotDetail | null>(null);
   const [snapshotLocalMs, setSnapshotLocalMs] = useState<number | null>(null);
   const [description, setDescription] = useState("");
+  const [termsStatus, setTermsStatus] = useState<"checking" | TermsVerificationResult["status"]>(
+    "checking"
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
@@ -47,14 +60,21 @@ function SlotDetailInner() {
   const [txHash, setTxHash] = useState<string | null>(null);
   const [txError, setTxError] = useState<unknown>(null);
 
-  const nowSec = useChainNow(slot?.blockTimestamp ?? null, snapshotLocalMs, 1000);
+  const activeSummary: SlotDropSummary | null = slot ?? preview?.slot ?? null;
+  const activePaused = slot ? slot.paused : preview?.paused ?? false;
+  const activeBlockTs = slot?.blockTimestamp ?? preview?.blockTimestamp ?? null;
+
+  const nowSec = useChainNow(activeBlockTs, snapshotLocalMs, 1000);
   const reqIdRef = useRef(0);
   const inFlightRef = useRef(false);
   const hasLoadedRef = useRef(false);
 
   useEffect(() => {
     hasLoadedRef.current = false;
+    setPreview(null);
+    setSlot(null);
     setDescription("");
+    setTermsStatus("checking");
     setTxStatus("idle");
     setTxHash(null);
     setTxError(null);
@@ -67,12 +87,18 @@ function SlotDetailInner() {
         inFlightRef.current = false;
         setLoading(false);
         setSlot(null);
+        setPreview(null);
         return;
       }
       inFlightRef.current = true;
       if (!silent) {
         setLoading(true);
         setError(null);
+        fetchCachedSlotPreview(slotId).then((cached) => {
+          if (reqId !== reqIdRef.current || !cached) return;
+          setPreview(cached);
+          setSnapshotLocalMs((prev) => prev ?? Date.now());
+        });
       }
       try {
         const data = await fetchSlotDetail(slotId);
@@ -114,18 +140,19 @@ function SlotDetailInner() {
   }, [load]);
 
   const expectedTerms: ExpectedTermsFields | undefined = useMemo(() => {
-    if (!slot) return undefined;
+    if (!activeSummary) return undefined;
     return {
       kind: "slot",
       chainId: ACTIVE_CHAIN.chainId,
-      endTime: slot.endTime,
-      maxSlots: slot.maxSlots,
-      payToken: slot.payToken,
-      price: slot.price,
+      endTime: activeSummary.endTime,
+      maxSlots: activeSummary.maxSlots,
+      payToken: activeSummary.payToken,
+      price: activeSummary.price,
     };
-  }, [slot]);
+  }, [activeSummary]);
 
   const handleTermsVerified = useCallback((res: TermsVerificationResult) => {
+    setTermsStatus(res.status);
     if (res.status === "verified" && res.doc) {
       setDescription(res.doc.description);
     } else {
@@ -207,9 +234,9 @@ function SlotDetailInner() {
     );
   }
 
-  if (loading) return <StubSkeleton count={2} />;
-  if (error) return <ErrorState message={error} onRetry={() => load(false)} />;
-  if (!slot) {
+  if (!activeSummary && loading) return <StubSkeleton count={2} />;
+  if (!activeSummary && error) return <ErrorState message={error} onRetry={() => load(false)} />;
+  if (!activeSummary) {
     return (
       <EmptyState
         message={`Spot drop #${slotId.toString()} wasn't found.`}
@@ -218,112 +245,161 @@ function SlotDetailInner() {
     );
   }
 
-  const status = getSlotStatus(slot, nowSec, slot.paused);
+  const status = getSlotStatus(activeSummary, nowSec, activePaused);
   const closingLabel = status.closingLabel;
-  const isCreator = wallet && wallet.account.toLowerCase() === slot.creator.toLowerCase();
+  const isCreator = Boolean(
+    slot && wallet && wallet.account.toLowerCase() === slot.creator.toLowerCase()
+  );
   const wrongChain = wallet && wallet.chainId !== ACTIVE_CHAIN.chainId;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 28, minWidth: 0 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 24, minWidth: 0 }}>
       <div className="breadcrumb-bar">
         <Link href="/drops" className="inline-link muted" style={{ fontSize: 14 }}>
           ← All drops
         </Link>
         <span className="mono muted" style={{ fontSize: 13 }}>
-          {formatSerial("slot", slot.id)}
+          {formatSerial("slot", activeSummary.id)}
         </span>
       </div>
 
-      <SlotTicketCard slot={slot} nowSec={nowSec} paused={slot.paused} description={description} />
+      <SlotTicketCard
+        slot={activeSummary}
+        nowSec={nowSec}
+        paused={activePaused}
+        description={description}
+      />
 
-      <div className="detail-grid detail-grid-action-first">
-        {/* Single mounted CommandPanel whose mode changes with status; visual order matches DOM order on desktop & mobile */}
-        <div className="detail-side-col">
-          <CommandPanel
-            kind="slot"
-            dropId={slot.id}
-            endTime={slot.endTime}
-            nowSec={nowSec}
-            payToken={slot.payToken}
-            priceWei={slot.price}
-            status={status}
-            isOpen={status.isOpen}
-            unavailableReason={status.stamp}
-            refreshKey={snapshotLocalMs ?? 0}
-            wallet={wallet}
-            onWalletChange={setWallet}
-            findEntryNumber={findEntryNumber}
-            onSuccessRefresh={() => load(true)}
-          />
-        </div>
+      {/* ONE main block: Claim */}
+      <CommandPanel
+        kind="slot"
+        dropId={activeSummary.id}
+        endTime={activeSummary.endTime}
+        nowSec={nowSec}
+        payToken={activeSummary.payToken}
+        priceWei={activeSummary.price}
+        status={status}
+        isOpen={status.isOpen}
+        unavailableReason={status.stamp}
+        termsStatus={termsStatus}
+        refreshKey={snapshotLocalMs ?? 0}
+        wallet={wallet}
+        onWalletChange={setWallet}
+        findEntryNumber={findEntryNumber}
+        onSuccessRefresh={() => load(true)}
+      />
 
-        {/* Main column */}
-        <div className="detail-main-col">
-          <TermsBadge
-            termsHash={slot.termsHash}
-            expected={expectedTerms}
-            onVerified={handleTermsVerified}
-          />
+      {/* Everything else collapsed in <details> */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <details className="panel tech-details">
+          <summary>Rules check</summary>
+          <div style={{ marginTop: 12 }}>
+            <TermsBadge
+              termsHash={activeSummary.termsHash}
+              expected={expectedTerms}
+              onVerified={handleTermsVerified}
+            />
+          </div>
+        </details>
 
-          <section className="panel">
-            <h2 className="display" style={{ fontSize: 28, marginBottom: 12 }}>
-              Spot drop details
-            </h2>
-            <ul className="data-list" style={{ fontSize: 14 }}>
-              <li className="data-row">
-                <span className="muted">Creator</span>
-                <a
-                  href={explorerAddressUrl(slot.creator)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mono inline-link"
+        <details className="panel tech-details">
+          <summary>Details</summary>
+          <ul className="data-list" style={{ fontSize: 14, marginTop: 12 }}>
+            <li className="data-row">
+              <span className="muted">Creator</span>
+              {slot?.creatorHandle ? (
+                <Link
+                  href={`/id?h=${encodeURIComponent(slot.creatorHandle)}`}
+                  className="mono text-yellow inline-link"
+                  style={{ fontWeight: 600 }}
                 >
-                  {shortAddress(slot.creator)}
-                </a>
-              </li>
-              <li className="data-row">
-                <span className="muted">Price per spot</span>
-                <span className="mono tabular">
-                  {slot.price === 0n
-                    ? "Free"
-                    : formatTokenAmount(slot.price, slot.payToken, { exact: true })}
-                </span>
-              </li>
-              <li className="data-row">
-                <span className="muted">Claimed</span>
-                <span className="mono tabular">
-                  {slot.claimedCount} / {slot.maxSlots}
-                </span>
-              </li>
-              <li className="data-row">
-                <span className="muted">Status</span>
-                <span className="mono tabular">{closingLabel}</span>
-              </li>
-            </ul>
-            {slot.price > 0n && (
-              <p className="muted" style={{ margin: "12px 0 0", fontSize: 13 }}>
-                Payments go to the creator&apos;s withdrawable balance. The creator is responsible for delivering anything promised outside YellowSlot.
-              </p>
-            )}
-            <details className="tech-details" style={{ marginTop: 12 }}>
-              <summary>Technical details</summary>
-              <ul className="data-list" style={{ fontSize: 12, marginTop: 8 }}>
-                <li className="data-row">
-                  <span className="muted">Scheduled end time</span>
-                  <span className="mono tabular">{formatUtcDate(slot.endTime)}</span>
-                </li>
-              </ul>
-            </details>
-          </section>
+                  {displayHandle(slot.creatorHandle)}
+                </Link>
+              ) : (
+                <span className="muted">Creator</span>
+              )}
+            </li>
+            <li className="data-row">
+              <span className="muted">Price per spot</span>
+              <span className="mono tabular">
+                {activeSummary.price === 0n
+                  ? "Free"
+                  : formatTokenAmount(activeSummary.price, activeSummary.payToken, { exact: true })}
+              </span>
+            </li>
+            <li className="data-row">
+              <span className="muted">Claimed</span>
+              <span className="mono tabular">
+                {activeSummary.claimedCount} / {activeSummary.maxSlots}
+              </span>
+            </li>
+            <li className="data-row">
+              <span className="muted">Status</span>
+              <span className="mono tabular">{closingLabel}</span>
+            </li>
+          </ul>
+          {activeSummary.price > 0n && (
+            <p className="muted" style={{ margin: "10px 0 0", fontSize: 13 }}>
+              Payments go to the creator&apos;s withdrawable balance. The creator is responsible for
+              delivering anything promised outside YellowSlot.
+            </p>
+          )}
+        </details>
 
-          {!slot.closed && (
-            <section className="panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <h2 className="display" style={{ fontSize: 26 }}>
-                Creator controls
-              </h2>
+        <details className="panel tech-details">
+          <summary>Claimed spots ({activeSummary.claimedCount})</summary>
+          <div style={{ marginTop: 12 }}>
+            {!slot ? (
+              <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+                Loading claims…
+              </p>
+            ) : slot.claimsError ? (
+              <div className="notice notice-error">
+                Couldn&apos;t load claims right now.{" "}
+                <button type="button" className="text-btn-link" onClick={() => load(false)}>
+                  Try again
+                </button>
+              </div>
+            ) : slot.claims.length === 0 ? (
+              <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+                No spots claimed yet.
+              </p>
+            ) : (
+              <ul className="data-list">
+                {slot.claims.map((c) => (
+                  <li key={c.receiptId} className="data-row" style={{ fontSize: 14 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                      <span className="mono muted" style={{ fontSize: 12 }}>
+                        #{c.slotNumber}
+                      </span>
+                      {c.handle ? (
+                        <Link
+                          href={`/id?h=${encodeURIComponent(c.handle)}`}
+                          className="mono text-yellow inline-link"
+                          style={{ fontWeight: 600 }}
+                        >
+                          {displayHandle(c.handle)}
+                        </Link>
+                      ) : (
+                        <span className="mono muted">Agent ID holder</span>
+                      )}
+                    </div>
+                    <span className="mono muted" style={{ fontSize: 12 }} title={c.receiptId}>
+                      Receipt {shortHash(c.receiptId, 10, 6)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </details>
+
+        {!activeSummary.closed && (
+          <details className="panel tech-details">
+            <summary>Creator controls</summary>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
               <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                Only the creator ({shortAddress(slot.creator)}) can close this drop early to stop
-                new claims. Existing claims remain in place.
+                Only the creator can close this drop early. Existing claims stay valid.
               </p>
               <WalletBar wallet={wallet} onChange={setWallet} compact />
               <div>
@@ -353,61 +429,19 @@ function SlotDetailInner() {
                 </div>
               )}
               {txError ? <ErrorNotice error={txError} /> : null}
-            </section>
-          )}
+            </div>
+          </details>
+        )}
 
-          {/* Claimants list */}
-          <section className="panel">
-            <h2 className="display" style={{ fontSize: 28, marginBottom: 10 }}>
-              Claimed spots ({slot.claimedCount})
-            </h2>
-            {slot.claimsError ? (
-              <div className="notice notice-error">
-                Could not load claims right now.{" "}
-                <button type="button" className="text-btn-link" onClick={() => load(false)}>
-                  Try again
-                </button>
-              </div>
-            ) : slot.claims.length === 0 ? (
-              <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-                No spots claimed yet.
-              </p>
-            ) : (
-              <ul className="data-list">
-                {slot.claims.map((c) => (
-                  <li key={c.receiptId} className="data-row" style={{ fontSize: 14 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                      <span className="mono muted" style={{ fontSize: 12 }}>
-                        #{c.slotNumber}
-                      </span>
-                      <Link
-                        href={`/id?h=${encodeURIComponent(c.handle)}`}
-                        className="mono text-yellow inline-link"
-                        style={{ fontWeight: 600 }}
-                      >
-                        {displayHandle(c.handle)}
-                      </Link>
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-                      <span className="mono muted" style={{ fontSize: 12 }} title={c.receiptId}>
-                        Receipt {shortHash(c.receiptId, 10, 6)}
-                      </span>
-                      <a
-                        href={explorerTxUrl(c.txHash)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mono muted inline-link"
-                        style={{ fontSize: 12 }}
-                      >
-                        Receipt tx
-                      </a>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        </div>
+        <details className="panel tech-details">
+          <summary>Technical details</summary>
+          <ul className="data-list" style={{ fontSize: 12, marginTop: 10 }}>
+            <li className="data-row">
+              <span className="muted">Scheduled end time</span>
+              <span className="mono tabular">{formatUtcDate(activeSummary.endTime)}</span>
+            </li>
+          </ul>
+        </details>
       </div>
     </div>
   );

@@ -7,7 +7,6 @@ import { ACTIVE_CHAIN } from "@/lib/config";
 const NAV_ITEMS = [
   { href: "/drops", label: "Drops" },
   { href: "/create", label: "Create" },
-  { href: "/id?h=ysentrant1", label: "Agent ID" },
 ];
 
 export function SiteHeader() {
@@ -44,9 +43,6 @@ export function SiteHeader() {
               </Link>
             );
           })}
-          <a href="/api/drops" className="nav-link nav-link-meta mono">
-            API
-          </a>
         </nav>
       </div>
     </header>

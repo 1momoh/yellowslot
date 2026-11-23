@@ -4,8 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import type { Address } from "viem";
 import { ACTIVE_CHAIN } from "@/lib/config";
 import {
+  BINANCE_WALLET_INSTALL_URL,
   connectProvider,
-  discoverWallets,
+  discoverBinanceWallet,
   switchToActiveChain,
   type DiscoveredWallet,
   type Eip1193Provider,
@@ -29,7 +30,7 @@ export function WalletBar({
   onChange: (next: ConnectedWalletState | null) => void;
   compact?: boolean;
 }) {
-  const [discovered, setDiscovered] = useState<DiscoveredWallet[]>([]);
+  const [discovered, setDiscovered] = useState<DiscoveredWallet | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
@@ -40,7 +41,7 @@ export function WalletBar({
   onChangeRef.current = onChange;
 
   useEffect(() => {
-    return discoverWallets(setDiscovered);
+    return discoverBinanceWallet(setDiscovered);
   }, []);
 
   const activeProvider = wallet?.provider ?? null;
@@ -131,7 +132,7 @@ export function WalletBar({
       >
         <div style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 600, fontSize: 14 }}>
-            {wallet ? `Connected: ${wallet.walletName}` : "Browser wallet"}
+            {wallet ? `Connected: ${wallet.walletName}` : "Use Binance Wallet"}
           </div>
           {wallet ? (
             <div
@@ -141,28 +142,39 @@ export function WalletBar({
               {shortAddress(wallet.account)}
               {wrongChain ? " · wrong network" : ""}
             </div>
+          ) : discovered ? (
+            <div className="muted" style={{ fontSize: 13 }}>
+              {discovered.isTestnetFallback
+                ? "Test network: any test wallet works."
+                : "Connect Binance Wallet to sign directly."}
+            </div>
           ) : (
             <div className="muted" style={{ fontSize: 13 }}>
-              {discovered.length > 0
-                ? "Connect your browser wallet to continue."
-                : "No browser wallet found. Install one, or use the agent command."}
+              Binance Wallet not found —{" "}
+              <a
+                href={BINANCE_WALLET_INSTALL_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-link"
+              >
+                install it
+              </a>
+              , or use your Agent ID wallet command above.
             </div>
           )}
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {!wallet &&
-            discovered.map((w) => (
-              <button
-                key={w.id}
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={busy}
-                onClick={() => handleConnect(w)}
-              >
-                Connect {w.name}
-              </button>
-            ))}
+          {!wallet && discovered && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busy}
+              onClick={() => handleConnect(discovered)}
+            >
+              {discovered.isTestnetFallback ? "Connect test wallet" : "Connect Binance Wallet"}
+            </button>
+          )}
 
           {wallet && wrongChain && (
             <button
@@ -189,9 +201,7 @@ export function WalletBar({
       </div>
 
       {wrongChain && (
-        <div className="notice notice-error">
-          Switch your wallet to {networkLabel}.
-        </div>
+        <div className="notice notice-error">Switch your wallet to {networkLabel}.</div>
       )}
 
       {error ? <ErrorNotice error={error} /> : null}

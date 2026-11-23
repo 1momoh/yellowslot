@@ -2,16 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { fetchAllDrops, type DropSummary } from "@/lib/chain";
+import { fetchAllDropsFast, type DropSummary } from "@/lib/chain";
 import { getRaffleStatus, getSlotStatus } from "@/lib/dropStatus";
 import { fetchAndVerifyTerms } from "@/lib/terms";
 import { ACTIVE_CHAIN } from "@/lib/config";
-import { formatCountdown, formatSerial } from "@/lib/format";
 import { useChainNow } from "@/lib/useNow";
 import { DropRow } from "@/components/DropRow";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
 
-type DropsTab = "all" | "raffle" | "slot" | "ended";
+type DropsTab = "live" | "ended";
 
 function dropKey(d: DropSummary): string {
   return `${d.kind}-${d.id.toString()}`;
@@ -21,10 +20,6 @@ function getDropStatus(d: DropSummary, nowSec: number, paused: boolean) {
   return d.kind === "raffle"
     ? getRaffleStatus(d, nowSec, paused)
     : getSlotStatus(d, nowSec, paused);
-}
-
-function isOpenDrop(d: DropSummary, nowSec: number, paused: boolean): boolean {
-  return getDropStatus(d, nowSec, paused).isOpen;
 }
 
 function isEndedDrop(d: DropSummary, nowSec: number, paused: boolean): boolean {
@@ -38,7 +33,7 @@ export default function DropsPage() {
   const [blockTimestamp, setBlockTimestamp] = useState<number | null>(null);
   const [snapshotLocalMs, setSnapshotLocalMs] = useState<number | null>(null);
   const [descriptions, setDescriptions] = useState<Record<string, string>>({});
-  const [activeTab, setActiveTab] = useState<DropsTab>("all");
+  const [activeTab, setActiveTab] = useState<DropsTab>("live");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
@@ -55,7 +50,7 @@ export default function DropsPage() {
       setError(null);
     }
     try {
-      const res = await fetchAllDrops();
+      const res = await fetchAllDropsFast(silent);
       if (seq !== loadSeqRef.current) return;
       const combined: DropSummary[] = [...res.raffles, ...res.slots];
       setDrops(combined);
@@ -95,50 +90,27 @@ export default function DropsPage() {
     };
   }, [load]);
 
-  const sortedDrops = useMemo(() => {
-    return [...drops].sort((a, b) => {
-      const aOpen = isOpenDrop(a, nowSec, paused);
-      const bOpen = isOpenDrop(b, nowSec, paused);
-      if (aOpen !== bOpen) return aOpen ? -1 : 1;
-      // Open drops: soonest closing first; ended drops: most recent first
-      return aOpen ? a.endTime - b.endTime : b.endTime - a.endTime;
-    });
-  }, [drops, nowSec, paused]);
-
   const counts = useMemo(() => {
-    let activeRaffles = 0;
-    let activeSlots = 0;
+    let live = 0;
     let ended = 0;
     for (const d of drops) {
       if (isEndedDrop(d, nowSec, paused)) {
         ended += 1;
-      } else if (d.kind === "raffle") {
-        activeRaffles += 1;
       } else {
-        activeSlots += 1;
+        live += 1;
       }
     }
-    return {
-      all: drops.length,
-      raffle: activeRaffles,
-      slot: activeSlots,
-      ended,
-    };
+    return { live, ended };
   }, [drops, nowSec, paused]);
 
   const filtered = useMemo(() => {
-    return sortedDrops.filter((d) => {
-      const ended = isEndedDrop(d, nowSec, paused);
-      if (activeTab === "ended") return ended;
-      if (activeTab === "raffle") return !ended && d.kind === "raffle";
-      if (activeTab === "slot") return !ended && d.kind === "slot";
-      return true;
-    });
-  }, [sortedDrops, activeTab, nowSec, paused]);
-
-  const nextClosing = useMemo(() => {
-    return sortedDrops.find((d) => isOpenDrop(d, nowSec, paused)) ?? null;
-  }, [sortedDrops, nowSec, paused]);
+    const list = drops.filter((d) =>
+      activeTab === "ended" ? isEndedDrop(d, nowSec, paused) : !isEndedDrop(d, nowSec, paused)
+    );
+    return list.sort((a, b) =>
+      activeTab === "live" ? a.endTime - b.endTime : b.endTime - a.endTime
+    );
+  }, [drops, activeTab, nowSec, paused]);
 
   const visibleKeys = filtered.map(dropKey).join(",");
   useEffect(() => {
@@ -153,6 +125,7 @@ export default function DropsPage() {
             ? {
                 kind: "raffle" as const,
                 chainId: ACTIVE_CHAIN.chainId,
+                drawBounty: d.drawBounty,
                 endTime: d.endTime,
                 maxEntrants: d.maxEntrants,
                 prizeAmount: d.prizeAmount,
@@ -181,52 +154,23 @@ export default function DropsPage() {
   }, [visibleKeys]);
 
   const tabs: Array<{ id: DropsTab; label: string; count: number }> = [
-    { id: "all", label: "All", count: counts.all },
-    { id: "raffle", label: "Raffles", count: counts.raffle },
-    { id: "slot", label: "Spots", count: counts.slot },
+    { id: "live", label: "Live", count: counts.live },
     { id: "ended", label: "Ended", count: counts.ended },
   ];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
       <div className="page-head">
         <div>
-          <span className="ticket-kicker mono">SCHEDULE · LIVE &amp; PAST</span>
           <h1 className="display page-title">Drops</h1>
           <p className="muted prose" style={{ margin: "6px 0 0", fontSize: 15 }}>
-            Raffles and first-come, first-served spots for registered .ai agents.
+            Raffles and first-come spots for Binance Agent ID holders.
           </p>
         </div>
-        <Link href="/create" className="btn btn-primary">
-          Create a drop
+        <Link href="/create" className="inline-link" style={{ fontSize: 15, fontWeight: 500 }}>
+          Create a drop →
         </Link>
       </div>
-
-      {!loading && !error && nextClosing && (
-        <div className="next-drop-bar">
-          <div className="next-drop-left">
-            <span className="mono ticket-kicker">NEXT DROP CLOSES IN</span>
-            <span className="next-drop-timer mono tabular text-yellow">
-              {formatCountdown(nextClosing.endTime, nowSec)}
-            </span>
-          </div>
-          <div className="next-drop-right">
-            <span className="mono muted" style={{ fontSize: 13 }}>
-              {formatSerial(nextClosing.kind, nextClosing.id)}
-            </span>
-            <Link
-              href={
-                nextClosing.kind === "raffle"
-                  ? `/raffle?id=${nextClosing.id.toString()}`
-                  : `/slot?id=${nextClosing.id.toString()}`
-              }
-              className="btn btn-primary btn-sm"
-            >
-              {nextClosing.kind === "raffle" ? "Enter" : "Claim"}
-            </Link>
-          </div>
-        </div>
-      )}
 
       {paused && (
         <div className="notice notice-error">
@@ -236,7 +180,8 @@ export default function DropsPage() {
 
       {failedCount > 0 && (
         <div className="notice">
-          Some drops couldn&apos;t be loaded.{" "}
+          Some drops couldn&apos;t be loaded right now ({failedCount} missing) — showing partial
+          results.{" "}
           <button type="button" className="text-btn-link" onClick={() => load(false)}>
             Try again
           </button>
@@ -265,15 +210,7 @@ export default function DropsPage() {
         <ErrorState message={error} onRetry={() => load(false)} />
       ) : filtered.length === 0 ? (
         <EmptyState
-          message={
-            activeTab === "raffle"
-              ? "No open raffles right now."
-              : activeTab === "slot"
-              ? "No open spot drops right now."
-              : activeTab === "ended"
-              ? "No ended drops yet."
-              : "No drops found yet."
-          }
+          message={activeTab === "live" ? "No live drops right now." : "No ended drops yet."}
         />
       ) : (
         <div className="drops-table-wrap">
@@ -282,7 +219,7 @@ export default function DropsPage() {
             <span>DROP</span>
             <span>PRIZE / PRICE</span>
             <span>CLOSES IN</span>
-            <span>CAPACITY</span>
+            <span>SPOTS</span>
             <span style={{ textAlign: "right" }}>ACTION</span>
           </div>
           <div className="drops-list">
