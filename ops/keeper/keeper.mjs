@@ -7,7 +7,7 @@
  *   node keeper.mjs --loop 120   # run every 120 seconds
  *
  * Env vars:
- *   RPC_URL                   - BNB Chain RPC endpoint (required; never logged)
+ *   RPC_URL                   - BNB Chain RPC endpoint(s), comma-separated for failover (required; never logged)
  *   CHAIN_ID                  - 56 (BSC Mainnet) or 97 (BSC Testnet, default)
  *   YELLOWSLOT_ADDRESS        - YellowSlot contract address (required)
  *   KEEPER_PRIVATE_KEY        - 0x-prefixed 32-byte private key (required unless DRY_RUN=1; never logged)
@@ -24,10 +24,13 @@ import path from "node:path";
 import {
   createPublicClient,
   createWalletClient,
+  encodeFunctionData,
   formatEther,
+  fallback,
   formatGwei,
   http,
   isAddress,
+  keccak256,
   parseEther,
   parseEventLogs,
   parseGwei,
@@ -237,6 +240,47 @@ function parseArgs(argv) {
     }
   }
   return { loopSeconds };
+}
+
+/**
+ * Sign locally, derive the tx hash, persist it via `persist(hash)` BEFORE broadcasting, then send.
+ * Ambiguous broadcast outcomes (timeouts, "already known", "nonce too low") keep the persisted hash so
+ * the next run reconciles it instead of re-planning the action with a new nonce.
+ * A definite rejection calls `rollback()` and rethrows.
+ */
+async function signPersistBroadcast(cfg, publicClient, request, { gasPrice, gas, nonce }, persist, rollback) {
+  const data = encodeFunctionData({ abi: request.abi, functionName: request.functionName, args: request.args });
+  const serialized = await cfg.account.signTransaction({
+    to: request.address,
+    data,
+    value: 0n,
+    gas,
+    gasPrice,
+    nonce,
+    chainId: cfg.chain.id,
+    type: "legacy",
+  });
+  const hash = keccak256(serialized);
+  persist(hash);
+  try {
+    await publicClient.sendRawTransaction({ serializedTransaction: serialized });
+  } catch (err) {
+    // Treat every broadcast error as ambiguous (keep the persisted hash for reconciliation) unless the
+    // node clearly rejected the transaction itself.
+    const m = String(err?.shortMessage || err?.message || "").toLowerCase();
+    const definiteReject =
+      m.includes("insufficient funds") ||
+      m.includes("intrinsic gas") ||
+      m.includes("underpriced") ||
+      m.includes("exceeds block gas limit") ||
+      m.includes("invalid sender") ||
+      m.includes("invalid transaction");
+    if (definiteReject) {
+      rollback();
+      throw err;
+    }
+  }
+  return hash;
 }
 
 function loadConfig() {
@@ -579,26 +623,30 @@ async function replacePendingTx(publicClient, walletClient, cfg, state, stateFil
       return { clear: false, failed: true };
     }
 
-    const newHash = await walletClient.writeContract({
-      ...request,
-      account: cfg.account, // local signer (sign + eth_sendRawTransaction)
-      type: "legacy",
-      gasPrice: replacementGasPrice,
-      gas: gasLimit,
-      nonce,
-    });
-
-    state.pendingTx = {
-      ...pending,
-      txHash: newHash,
-      nonce,
-      gasPriceWei: replacementGasPrice.toString(),
-      gasLimit: gasLimit.toString(),
-      submittedAt: new Date().toISOString(),
-      submittedAtMs: Date.now(),
-      retries: retries + 1,
-    };
-    saveState(stateFile, state);
+    void walletClient;
+    const newHash = await signPersistBroadcast(
+      cfg,
+      publicClient,
+      request,
+      { gasPrice: replacementGasPrice, gas: gasLimit, nonce },
+      (h) => {
+        state.pendingTx = {
+          ...pending,
+          txHash: h,
+          nonce,
+          gasPriceWei: replacementGasPrice.toString(),
+          gasLimit: gasLimit.toString(),
+          submittedAt: new Date().toISOString(),
+          submittedAtMs: Date.now(),
+          retries: retries + 1,
+        };
+        saveState(stateFile, state);
+      },
+      () => {
+        state.pendingTx = pending;
+        saveState(stateFile, state);
+      }
+    );
 
     logEvent("warn", {
       event: "pending_replaced",
@@ -920,28 +968,32 @@ async function executeAction(
     blockTag: "pending",
   });
 
-  const hash = await walletClient.writeContract({
-    ...request,
-    account: cfg.account, // local signer (sign + eth_sendRawTransaction)
-    type: "legacy",
-    gasPrice: chosenGasPrice,
-    gas: gasLimit,
-    nonce,
-  });
-
-  // Persist pending tx hash + nonce + gasPrice BEFORE waiting so crashes/timeouts reconcile cleanly
-  state.pendingTx = {
-    txHash: hash,
-    nonce,
-    raffleId: raffleId.toString(),
-    action,
-    gasPriceWei: chosenGasPrice.toString(),
-    gasLimit: gasLimit.toString(),
-    submittedAt: new Date().toISOString(),
-    submittedAtMs: Date.now(),
-    retries: 0,
-  };
-  saveState(stateFile, state);
+  // Persist pending tx hash + nonce + gasPrice BEFORE broadcasting so crashes/timeouts reconcile cleanly
+  void walletClient;
+  const hash = await signPersistBroadcast(
+    cfg,
+    publicClient,
+    request,
+    { gasPrice: chosenGasPrice, gas: gasLimit, nonce },
+    (h) => {
+      state.pendingTx = {
+        txHash: h,
+        nonce,
+        raffleId: raffleId.toString(),
+        action,
+        gasPriceWei: chosenGasPrice.toString(),
+        gasLimit: gasLimit.toString(),
+        submittedAt: new Date().toISOString(),
+        submittedAtMs: Date.now(),
+        retries: 0,
+      };
+      saveState(stateFile, state);
+    },
+    () => {
+      state.pendingTx = null;
+      saveState(stateFile, state);
+    }
+  );
 
   let receipt;
   try {
@@ -1338,7 +1390,13 @@ async function main() {
   // Acquire process-lifetime lock before startup RPC checks / runs
   acquireProcessLock(lockFile);
 
-  const transport = http(cfg.rpcUrl, { timeout: 15_000, retryCount: 2 });
+  // RPC_URL may list several endpoints (comma-separated); viem fallback rotates on errors/timeouts.
+  // Broadcasting the same signed tx to a second node is harmless (same hash).
+  const rpcList = cfg.rpcUrl.split(",").map((u) => u.trim()).filter(Boolean);
+  const transport =
+    rpcList.length > 1
+      ? fallback(rpcList.map((u) => http(u, { timeout: 10_000, retryCount: 1 })), { rank: false, retryCount: 1 })
+      : http(rpcList[0], { timeout: 15_000, retryCount: 2 });
   const publicClient = createPublicClient({ chain: cfg.chain, transport });
   const walletClient = cfg.account
     ? createWalletClient({ account: cfg.account, chain: cfg.chain, transport })

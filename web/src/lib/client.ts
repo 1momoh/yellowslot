@@ -1,7 +1,5 @@
 import {
   createPublicClient,
-  fallback,
-  http,
   type Address,
   type AbiEvent,
   type GetLogsReturnType,
@@ -9,21 +7,31 @@ import {
 } from "viem";
 import { bsc, bscTestnet } from "viem/chains";
 import { ACTIVE_CHAIN, LOG_CHUNK_SIZE, type ChainConfig } from "./config";
+import { rotatingTransport } from "./rpc";
 
 let cachedClient: PublicClient | null = null;
 
 export function makePublicClient(chain: ChainConfig = ACTIVE_CHAIN): PublicClient {
   const viemChain = chain.chainId === 56 ? bsc : bscTestnet;
-  const transports = chain.rpcUrls.map((url) =>
-    http(url, {
-      timeout: 12_000,
-      retryCount: 1,
-    })
-  );
   return createPublicClient({
     chain: viemChain,
-    transport: fallback(transports, { rank: false }),
+    transport: rotatingTransport(chain.rpcUrls, { timeoutMs: 8_000 }),
   });
+}
+
+/** Client whose requests go only to endpoints known to serve eth_getLogs. */
+export function makeLogsClient(chain: ChainConfig = ACTIVE_CHAIN): PublicClient {
+  const viemChain = chain.chainId === 56 ? bsc : bscTestnet;
+  return createPublicClient({
+    chain: viemChain,
+    transport: rotatingTransport(chain.logRpcUrls, { timeoutMs: 10_000 }),
+  });
+}
+
+let cachedLogsClient: PublicClient | null = null;
+export function getLogsClient(): PublicClient {
+  if (!cachedLogsClient) cachedLogsClient = makeLogsClient(ACTIVE_CHAIN);
+  return cachedLogsClient;
 }
 
 export function getPublicClient(): PublicClient {
@@ -77,7 +85,9 @@ async function fetchLogRangeWithSplit<TEvent extends AbiEvent>(
   depth = 0
 ): Promise<GetLogsReturnType<TEvent>> {
   try {
-    return await client.getLogs({
+    // eth_getLogs always goes to the logs endpoint list (read endpoints may refuse log queries).
+    void client;
+    return await getLogsClient().getLogs({
       address,
       event,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

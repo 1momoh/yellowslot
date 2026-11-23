@@ -1,12 +1,12 @@
 import {
   createPublicClient,
   encodeAbiParameters,
-  fallback,
-  http,
   isAddress,
   keccak256,
   parseAbiItem,
   parseAbiParameters,
+  parseEventLogs,
+  toEventSelector,
   type AbiEvent,
   type Address,
   type GetLogsReturnType,
@@ -29,6 +29,7 @@ import { YELLOW_SLOT_ABI } from "../src/lib/abi/yellowSlot";
 import { AGENT_REGISTRY_ABI } from "../src/lib/abi/agentRegistry";
 import { buildClaimSlotBaw, buildEnterRaffleBaw } from "../src/lib/baw";
 import { canonicalizeJson, hashTermsString } from "../src/lib/terms";
+import { rotatingTransport, rpcCall, type FetchBudget } from "../src/lib/rpc";
 
 interface RateLimitBinding {
   limit: (options: { key: string }) => Promise<{ success: boolean }>;
@@ -135,10 +136,7 @@ function getClient(): PublicClient {
   const viemChain = ACTIVE_CHAIN.chainId === 56 ? bsc : bscTestnet;
   return createPublicClient({
     chain: viemChain,
-    transport: fallback(
-      ACTIVE_CHAIN.rpcUrls.map((url) => http(url, { timeout: 10_000, retryCount: 1 })),
-      { rank: false }
-    ),
+    transport: rotatingTransport(ACTIVE_CHAIN.rpcUrls, { timeoutMs: 6_000 }),
   });
 }
 
@@ -220,40 +218,207 @@ async function fetchLogRangeWithSplit<TEvent extends AbiEvent>(
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function fetchAllRangeWithSplit(client: PublicClient, fromBlock: bigint, toBlock: bigint, depth = 0): Promise<any[]> {
+// ---------------------------------------------------------------------------
+// Incremental event index (raw logs) persisted in KV so each request only scans new blocks.
+// BSC makes ~192k blocks/day; rescanning from the deploy block every time would exceed Worker
+// subrequest limits within days. A cron trigger keeps the index warm.
+// ---------------------------------------------------------------------------
+interface RawLog {
+  address: string;
+  topics: string[];
+  data: string;
+  blockNumber: string;
+  blockHash?: string;
+  logIndex: string;
+  transactionHash: string;
+  transactionIndex?: string;
+}
+interface LogStore {
+  v: 1;
+  chainId: number;
+  contract: string;
+  scannedTo: string; // last confirmed block fully scanned
+  savedAt: number;
+  logs: RawLog[];
+}
+const LOG_CONFIRMATIONS = 50n; // persisted part trails head by ~22 s (BSC fast finality ~2 blocks); covers lagging providers
+const HTTP_LOG_MAX_CHUNKS = 6; // user requests only scan a small delta in memory (never write KV)
+const CRON_LOG_MAX_CHUNKS = 40; // ~196k blocks (~24 h) per cron tick; sole KV writer
+let workerEnv: Env | null = null;
+let memLogStore: LogStore | null = null;
+
+function logStoreKey(): string {
+  return `logs:v1:${ACTIVE_CHAIN.chainId}:${ACTIVE_CHAIN.yellowSlotAddress.toLowerCase()}`;
+}
+
+function freshLogStore(): LogStore {
+  return {
+    v: 1,
+    chainId: ACTIVE_CHAIN.chainId,
+    contract: ACTIVE_CHAIN.yellowSlotAddress.toLowerCase(),
+    scannedTo: (ACTIVE_CHAIN.deployBlock - 1n).toString(),
+    savedAt: 0,
+    logs: [],
+  };
+}
+
+function validStore(x: unknown): x is LogStore {
+  const st = x as LogStore;
+  return (
+    !!st &&
+    st.v === 1 &&
+    st.chainId === ACTIVE_CHAIN.chainId &&
+    st.contract === ACTIVE_CHAIN.yellowSlotAddress.toLowerCase() &&
+    typeof st.scannedTo === "string" &&
+    Array.isArray(st.logs)
+  );
+}
+
+/** Returns the most advanced snapshot (memory or KV) and the KV checkpoint height. */
+async function loadLogStore(): Promise<{ store: LogStore; kvScannedTo: bigint }> {
+  let best: LogStore | null = memLogStore && validStore(memLogStore) ? memLogStore : null;
+  let kvScannedTo = -1n;
+  const kv = workerEnv?.TERMS;
+  if (kv) {
+    try {
+      const fromKv = await kv.get(logStoreKey(), "json");
+      if (validStore(fromKv)) {
+        kvScannedTo = BigInt(fromKv.scannedTo);
+        if (!best || kvScannedTo > BigInt(best.scannedTo)) best = fromKv;
+      }
+    } catch {
+      // KV read failure: fall back to memory / fresh scan
+    }
+  }
+  const store = best ? { ...best, logs: [...best.logs] } : freshLogStore();
+  return { store, kvScannedTo };
+}
+
+const PROJECTION_TOPICS = (): string[] =>
+  [EV_RAFFLE_ENTERED, EV_RAFFLE_WON, EV_SLOT_CLAIMED, EV_RAFFLE_CREATED, EV_SLOT_DROP_CREATED].map((e) =>
+    toEventSelector(e)
+  );
+
+function looksLikeRangeError(err: unknown): boolean {
+  const m = String((err as { message?: string })?.message ?? err).toLowerCase();
+  return m.includes("range") || m.includes("too many") || m.includes("limit exceeded") || m.includes("result");
+}
+
+async function rpcGetLogsRaw(fromBlock: bigint, toBlock: bigint, budget: FetchBudget, depth = 0): Promise<RawLog[]> {
+  let res: unknown;
   try {
-    return await client.getLogs({
-      address: ACTIVE_CHAIN.yellowSlotAddress,
-      events: [EV_RAFFLE_ENTERED, EV_RAFFLE_WON, EV_SLOT_CLAIMED, EV_RAFFLE_CREATED, EV_SLOT_DROP_CREATED],
-      fromBlock,
-      toBlock,
-    });
+    res = await rpcCall(
+      ACTIVE_CHAIN.logRpcUrls,
+      "eth_getLogs",
+      [
+        {
+          address: ACTIVE_CHAIN.yellowSlotAddress,
+          topics: [PROJECTION_TOPICS()],
+          fromBlock: `0x${fromBlock.toString(16)}`,
+          toBlock: `0x${toBlock.toString(16)}`,
+        },
+      ],
+      { timeoutMs: 8_000, maxAttempts: 3, budget }
+    );
   } catch (err) {
-    if (depth < 2 && toBlock > fromBlock && isRangeLimitError(err)) {
+    if (depth < 2 && toBlock > fromBlock && looksLikeRangeError(err) && budget.left > 4) {
       const mid = fromBlock + (toBlock - fromBlock) / 2n;
-      const left = await fetchAllRangeWithSplit(client, fromBlock, mid, depth + 1);
-      const right = await fetchAllRangeWithSplit(client, mid + 1n, toBlock, depth + 1);
+      const left = await rpcGetLogsRaw(fromBlock, mid, budget, depth + 1);
+      const right = await rpcGetLogsRaw(mid + 1n, toBlock, budget, depth + 1);
       return [...left, ...right];
     }
     throw err;
   }
+  if (!Array.isArray(res)) throw new Error("eth_getLogs returned a non-array");
+  return (res as RawLog[]).map((l) => ({
+    address: l.address,
+    topics: l.topics,
+    data: l.data,
+    blockNumber: l.blockNumber,
+    blockHash: l.blockHash,
+    logIndex: l.logIndex,
+    transactionHash: l.transactionHash,
+    transactionIndex: l.transactionIndex,
+  }));
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function getAllProjectionLogs(client: PublicClient, toBlock: bigint): Promise<{ logs: any[]; truncated: boolean }> {
-  const fromBlock = ACTIVE_CHAIN.deployBlock;
-  if (toBlock < fromBlock) return { logs: [], truncated: false };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const out: any[] = [];
-  let cursor = fromBlock;
-  while (cursor <= toBlock) {
-    const end = cursor + LOG_CHUNK_SIZE - 1n > toBlock ? toBlock : cursor + LOG_CHUNK_SIZE - 1n;
-    out.push(...(await fetchAllRangeWithSplit(client, cursor, end)));
-    if (out.length >= PROJECTION_MAX_ENTRANTS_PER_SCAN * 5) return { logs: out, truncated: true };
-    cursor = end + 1n;
+function dedupeLogs(logs: RawLog[]): RawLog[] {
+  const seen = new Set<string>();
+  const out: RawLog[] = [];
+  for (const l of logs) {
+    const k = `${String(l.transactionHash).toLowerCase()}:${String(l.logIndex)}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(l);
   }
-  return { logs: out, truncated: false };
+  return out;
+}
+
+/**
+ * Advance the event index toward head. HTTP requests scan a small delta in memory only;
+ * the cron tick is the single KV writer (one write per tick, only when the checkpoint advanced).
+ */
+async function syncEventLogs(
+  latest: bigint,
+  mode: "http" | "cron"
+): Promise<{ logs: RawLog[]; complete: boolean }> {
+  const { store, kvScannedTo } = await loadLogStore();
+  const budget: FetchBudget = { left: mode === "cron" ? 40 : 24 };
+  const maxChunks = mode === "cron" ? CRON_LOG_MAX_CHUNKS : HTTP_LOG_MAX_CHUNKS;
+  const confirmedHead = latest > LOG_CONFIRMATIONS ? latest - LOG_CONFIRMATIONS : 0n;
+  let cursor = BigInt(store.scannedTo) + 1n;
+  let chunks = 0;
+  try {
+    while (cursor <= confirmedHead && chunks < maxChunks && budget.left > (mode === "cron" ? 2 : 6)) {
+      const end = cursor + LOG_CHUNK_SIZE - 1n > confirmedHead ? confirmedHead : cursor + LOG_CHUNK_SIZE - 1n;
+      const raw = await rpcGetLogsRaw(cursor, end, budget);
+      store.logs = dedupeLogs([...store.logs, ...raw]);
+      store.scannedTo = end.toString();
+      cursor = end + 1n;
+      chunks++;
+    }
+  } catch (err) {
+    if (mode === "http" && chunks === 0 && cursor <= confirmedHead) throw err;
+    // otherwise keep the progress made so far
+  }
+  // Monotonic in-memory snapshot (never regress to an older checkpoint).
+  if (!memLogStore || BigInt(store.scannedTo) > BigInt(memLogStore.scannedTo)) memLogStore = store;
+  if (mode === "cron" && workerEnv?.TERMS && BigInt(store.scannedTo) > kvScannedTo) {
+    store.savedAt = Date.now();
+    try {
+      await workerEnv.TERMS.put(logStoreKey(), JSON.stringify(store));
+    } catch {
+      // retried on the next tick (checkpoint still ahead of KV)
+    }
+  }
+  const complete = cursor > confirmedHead;
+  let tail: RawLog[] = [];
+  if (mode === "http" && complete && latest >= cursor) {
+    tail = await rpcGetLogsRaw(cursor, latest, { left: 6 }); // unconfirmed tail, never persisted
+  }
+  const all = dedupeLogs([...store.logs, ...tail]).filter((l) => BigInt(l.blockNumber) <= latest);
+  return { logs: all, complete };
+}
+
+const PROJECTION_EVENTS = [EV_RAFFLE_ENTERED, EV_RAFFLE_WON, EV_SLOT_CLAIMED, EV_RAFFLE_CREATED, EV_SLOT_DROP_CREATED];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function getAllProjectionLogs(_client: PublicClient, toBlock: bigint): Promise<{ logs: any[]; truncated: boolean }> {
+  if (toBlock < ACTIVE_CHAIN.deployBlock) return { logs: [], truncated: false };
+  const { logs, complete } = await syncEventLogs(toBlock, "http");
+  const decoded = parseEventLogs({
+    abi: PROJECTION_EVENTS,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    logs: logs.map((l) => ({
+      ...l,
+      blockNumber: BigInt(l.blockNumber),
+      logIndex: Number(BigInt(l.logIndex)),
+      transactionIndex: l.transactionIndex ? Number(BigInt(l.transactionIndex)) : 0,
+      removed: false,
+    })) as any,
+    strict: true,
+  });
+  return { logs: decoded, truncated: !complete };
 }
 
 async function getLogsChunkedWorker<TEvent extends AbiEvent>(
@@ -666,24 +831,30 @@ async function buildEventProjection(): Promise<EventProjection> {
   // Off-chain display-only address->handle resolution.
   // Contract reverts / empty responses mean no display handle; RPC/network errors abort the projection.
   const handleByAddr = new Map<string, string>();
-  await mapWithConcurrency(Array.from(uniqueAddresses) as Address[], 6, async (account) => {
-    try {
-      const h = await client.readContract({
+  // One multicall per 200 addresses instead of one eth_call per address (Worker subrequest budget).
+  const addrList = Array.from(uniqueAddresses) as Address[];
+  for (let i = 0; i < addrList.length; i += 200) {
+    const batch = addrList.slice(i, i + 200);
+    const results = await client.multicall({
+      contracts: batch.map((account) => ({
         address: ACTIVE_CHAIN.registryAddress,
         abi: AGENT_REGISTRY_ABI,
-        functionName: "handleOf",
-        args: [account],
-      });
-      const norm = normalizeWorkerHandle(h);
-      if (norm) handleByAddr.set(account.toLowerCase(), norm);
-    } catch (err) {
-      if (isContractRevertError(err)) {
-        // Legitimate absence of handleOf on registry; treat as empty display name
-        return;
-      }
-      throw err;
+        functionName: "handleOf" as const,
+        args: [account] as const,
+      })),
+      allowFailure: true,
+    });
+    if (batch.length > 0 && results.every((r) => r.status !== "success")) {
+      // Whole batch failed: likely an RPC failure, not missing handles. Abort so nothing partial is cached.
+      throw new Error("handle multicall failed");
     }
-  });
+    results.forEach((r, j) => {
+      // A failed sub-call (revert / missing handleOf) just means no display handle.
+      if (r.status !== "success") return;
+      const norm = normalizeWorkerHandle(r.result as string);
+      if (norm) handleByAddr.set(batch[j].toLowerCase(), norm);
+    });
+  }
 
   const byHandle: Record<string, ProfileBucket> = {};
   const touch = (handle: string): ProfileBucket => {
@@ -1682,6 +1853,7 @@ async function withEdgeCache(
 
 const worker: ExportedHandler<Env> = {
   async fetch(request, env, ctx): Promise<Response> {
+    workerEnv = env;
     const url = new URL(request.url);
     const { pathname } = url;
     const isApiRoute = pathname === "/api" || pathname.startsWith("/api/");
@@ -1802,6 +1974,21 @@ const worker: ExportedHandler<Env> = {
     }
 
     return env.ASSETS.fetch(request);
+  },
+
+  // Cron: keep the KV event index close to head so user requests only scan a few new blocks.
+  async scheduled(_controller, env, ctx): Promise<void> {
+    workerEnv = env;
+    ctx.waitUntil(
+      (async () => {
+        try {
+          const latest = await getClient().getBlockNumber();
+          await syncEventLogs(latest, "cron");
+        } catch (err) {
+          console.error("scheduled log sync failed:", err instanceof Error ? err.name : "error");
+        }
+      })()
+    );
   },
 };
 

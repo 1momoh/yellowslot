@@ -10,7 +10,10 @@ export interface ChainConfig {
   name: string;
   nativeSymbol: string;
   nativeDecimals: number;
+  /** Read calls (eth_call, eth_blockNumber, ...). Rotated with failover. */
   rpcUrls: readonly [string, ...string[]];
+  /** Endpoints verified to serve eth_getLogs over LOG_CHUNK_SIZE-block ranges. Rotated with failover. */
+  logRpcUrls: readonly [string, ...string[]];
   explorerUrl: string;
   yellowSlotAddress: Address;
   registryAddress: Address;
@@ -36,6 +39,10 @@ export const CHAINS: Record<"testnet" | "mainnet", ChainConfig> = {
       "https://data-seed-prebsc-1-s1.bnbchain.org:8545",
       "https://bsc-testnet-rpc.publicnode.com",
     ],
+    logRpcUrls: [
+      "https://data-seed-prebsc-1-s1.bnbchain.org:8545",
+      "https://bsc-testnet-rpc.publicnode.com",
+    ],
     explorerUrl: "https://testnet.bscscan.com",
     yellowSlotAddress: "0xCE04878aB534702b78937F04cCC17AF0B709Ffd0",
     registryAddress: "0x9fB7794978a72f0F4E21041b11dB07b793d0e217",
@@ -53,12 +60,32 @@ export const CHAINS: Record<"testnet" | "mainnet", ChainConfig> = {
     name: "BNB Smart Chain",
     nativeSymbol: "BNB",
     nativeDecimals: 18,
+    // Free, keyless public endpoints, tested 23 Nov 2026 (eth_blockNumber + eth_getLogs).
     rpcUrls: [
-      // Order matters: these serve eth_getLogs over the deploy-block range. bsc-dataseed rejects
-      // getLogs ("limit exceeded"), drpc caps at 100 blocks, publicnode rate-limits Cloudflare IPs.
       "https://rpc-bsc.48.club",
+      "https://0.48.club",
       "https://bsc-rpc.publicnode.com",
+      "https://bsc.publicnode.com",
       "https://bsc-dataseed.bnbchain.org",
+      "https://bsc-dataseed1.bnbchain.org",
+      "https://bsc-dataseed2.bnbchain.org",
+      "https://bsc-dataseed3.bnbchain.org",
+      "https://bsc-dataseed4.bnbchain.org",
+      "https://bsc-dataseed1.defibit.io",
+      "https://bsc-dataseed2.defibit.io",
+      "https://bsc-dataseed1.ninicoin.io",
+      "https://bsc-dataseed2.ninicoin.io",
+      "https://bsc.meowrpc.com",
+      "https://1rpc.io/bnb",
+    ],
+    // Only these served eth_getLogs over 4,900-block ranges (48.club caps at 5,000; publicnode at 50,000).
+    // bsc-dataseed*/defibit/ninicoin: "limit exceeded"; drpc: 100 blocks; 1rpc: 50 blocks; meowrpc: unsupported.
+    logRpcUrls: [
+      "https://rpc-bsc.48.club",
+      "https://0.48.club",
+      "https://bsc-rpc.publicnode.com",
+      "https://bsc.publicnode.com",
+      "https://bsc-mainnet.public.blastapi.io",
     ],
     explorerUrl: "https://bscscan.com",
     // Deployed 23 Nov 2026, tx 0x5cb62d51a7b3fcee4418a6ca9801645edc109fd1211051ca64076612583c604a
