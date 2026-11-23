@@ -220,6 +220,42 @@ async function fetchLogRangeWithSplit<TEvent extends AbiEvent>(
   }
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function fetchAllRangeWithSplit(client: PublicClient, fromBlock: bigint, toBlock: bigint, depth = 0): Promise<any[]> {
+  try {
+    return await client.getLogs({
+      address: ACTIVE_CHAIN.yellowSlotAddress,
+      events: [EV_RAFFLE_ENTERED, EV_RAFFLE_WON, EV_SLOT_CLAIMED, EV_RAFFLE_CREATED, EV_SLOT_DROP_CREATED],
+      fromBlock,
+      toBlock,
+    });
+  } catch (err) {
+    if (depth < 2 && toBlock > fromBlock && isRangeLimitError(err)) {
+      const mid = fromBlock + (toBlock - fromBlock) / 2n;
+      const left = await fetchAllRangeWithSplit(client, fromBlock, mid, depth + 1);
+      const right = await fetchAllRangeWithSplit(client, mid + 1n, toBlock, depth + 1);
+      return [...left, ...right];
+    }
+    throw err;
+  }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function getAllProjectionLogs(client: PublicClient, toBlock: bigint): Promise<{ logs: any[]; truncated: boolean }> {
+  const fromBlock = ACTIVE_CHAIN.deployBlock;
+  if (toBlock < fromBlock) return { logs: [], truncated: false };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const out: any[] = [];
+  let cursor = fromBlock;
+  while (cursor <= toBlock) {
+    const end = cursor + LOG_CHUNK_SIZE - 1n > toBlock ? toBlock : cursor + LOG_CHUNK_SIZE - 1n;
+    out.push(...(await fetchAllRangeWithSplit(client, cursor, end)));
+    if (out.length >= PROJECTION_MAX_ENTRANTS_PER_SCAN * 5) return { logs: out, truncated: true };
+    cursor = end + 1n;
+  }
+  return { logs: out, truncated: false };
+}
+
 async function getLogsChunkedWorker<TEvent extends AbiEvent>(
   client: PublicClient,
   event: TEvent,
@@ -584,13 +620,18 @@ async function buildEventProjection(): Promise<EventProjection> {
   const latestBlock = await client.getBlockNumber();
 
   // Scan ONLY YellowSlot's own events. Any RPC failure throws so we never cache partial data or return a false 404.
-  const [enterRes, winRes, claimRes, createdRaffleRes, createdSlotRes] = await Promise.all([
-    getLogsChunkedWorker(client, EV_RAFFLE_ENTERED, latestBlock),
-    getLogsChunkedWorker(client, EV_RAFFLE_WON, latestBlock),
-    getLogsChunkedWorker(client, EV_SLOT_CLAIMED, latestBlock),
-    getLogsChunkedWorker(client, EV_RAFFLE_CREATED, latestBlock),
-    getLogsChunkedWorker(client, EV_SLOT_DROP_CREATED, latestBlock),
-  ]);
+  // One eth_getLogs per block chunk for all five events (keeps Worker subrequests and RPC rate use low).
+  const allRes = await getAllProjectionLogs(client, latestBlock);
+  const pick = (name: string) => ({
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    logs: allRes.logs.filter((l: any) => l.eventName === name) as any[],
+    truncated: allRes.truncated,
+  });
+  const enterRes = pick(EV_RAFFLE_ENTERED.name);
+  const winRes = pick(EV_RAFFLE_WON.name);
+  const claimRes = pick(EV_SLOT_CLAIMED.name);
+  const createdRaffleRes = pick(EV_RAFFLE_CREATED.name);
+  const createdSlotRes = pick(EV_SLOT_DROP_CREATED.name);
 
   const incomplete =
     enterRes.truncated ||

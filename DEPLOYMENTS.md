@@ -1,5 +1,14 @@
 # YellowSlot deployments
 
+## BSC MAINNET (chain 56), 23 Nov 2026: LIVE
+- YellowSlot: 0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af — https://bscscan.com/address/0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af#code
+- Deploy tx 0x5cb62d51a7b3fcee4418a6ca9801645edc109fd1211051ca64076612583c604a, block 135312612, 3,500,905 gas at 0.05 gwei = 0.000175 BNB
+- Source: BscScan verified (YellowSlot, solc 0.8.24); Sourcify exact match (creation + runtime).
+- Constructor: real Agent ID registry 0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F, operator = deployer 0x031d61cdD18571B9eE034F2d8Ab39E47E0138A8b, initial token USDT 0x55d398326f99059fF775485246999027B3197955, commit delay 20, EIP-2935 history (reveal window 7,800).
+- Site: https://yellowslot.alaminmomoh.workers.dev (mainnet). Testnet review copy: https://yellowslot-testnet.alaminmomoh.workers.dev
+- Mainnet keeper 0x8B0C678eB26b71553A6C7bD86d1Dd30533624aFc (VPS timer yellowslot-keeper-mainnet, every 2 min, ON since 23 Nov 18:47 WAT).
+- No raffles or drops created by us on mainnet.
+
 ## BSC testnet (chain 97), 23 Nov 2026 (afternoon): CURRENT (creator Agent ID gate + future-block draw)
 - YellowSlot: 0xCE04878aB534702b78937F04cCC17AF0B709Ffd0 (tx 0xf14da7350f58b1d02428dc1f4111fbc73a24082fecc06a7bb288d2aedf76fac0, block 144404325, 3,476,538 gas)
 - MockAgentRegistry: 0x9fB7794978a72f0F4E21041b11dB07b793d0e217 (tx 0x07cbeadf6912dc6b8a25f75cd9c3845d9343915e26aaac0c54d5dea199d16a23, block 144404318)

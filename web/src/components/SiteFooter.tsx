@@ -43,6 +43,21 @@ export function SiteFooter() {
           <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
             YellowSlot is an independent project and is not affiliated with or endorsed by Binance.
           </p>
+          <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+            Built for the{" "}
+            <a
+              href="https://www.binance.com/en/support/announcement/detail/95f5dbe0ea674a48a739b59e046648bf"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-link"
+            >
+              Binance Wallet x BNB Chain Agent ID Hackathon
+            </a>{" "}
+            by{" "}
+            <a href="https://alamin.info" target="_blank" rel="noreferrer" className="inline-link">
+              alamin.info
+            </a>
+          </p>
         </div>
 
         <div className="footer-links mono" style={{ fontSize: 12 }}>

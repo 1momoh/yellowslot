@@ -46,7 +46,7 @@ export const CHAINS: Record<"testnet" | "mainnet", ChainConfig> = {
     bawSupported: false,
   },
   mainnet: {
-    enabled: false,
+    enabled: true,
     isTestnet: false,
     chainId: 56,
     chainIdHex: "0x38",
@@ -54,22 +54,27 @@ export const CHAINS: Record<"testnet" | "mainnet", ChainConfig> = {
     nativeSymbol: "BNB",
     nativeDecimals: 18,
     rpcUrls: [
-      "https://bsc-dataseed.bnbchain.org",
+      // Order matters: these serve eth_getLogs over the deploy-block range. bsc-dataseed rejects
+      // getLogs ("limit exceeded"), drpc caps at 100 blocks, publicnode rate-limits Cloudflare IPs.
+      "https://rpc-bsc.48.club",
       "https://bsc-rpc.publicnode.com",
+      "https://bsc-dataseed.bnbchain.org",
     ],
     explorerUrl: "https://bscscan.com",
-    // Prepared for mainnet launch; enable after mainnet deploy & verification
-    yellowSlotAddress: ZERO_ADDRESS,
+    // Deployed 23 Nov 2026, tx 0x5cb62d51a7b3fcee4418a6ca9801645edc109fd1211051ca64076612583c604a
+    yellowSlotAddress: "0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af",
     registryAddress: "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F",
-    deployBlock: 0n,
+    deployBlock: 135312612n,
     usdtAddress: "0x55d398326f99059fF775485246999027B3197955",
     usdtDecimals: 18,
     bawChainId: 56,
-    bawSupported: false,
+    bawSupported: true,
   },
 };
 
-export const ACTIVE_CHAIN: ChainConfig = CHAINS.testnet;
+// Production site = mainnet. For the testnet review copy, switch to CHAINS.testnet and
+// run `npx wrangler deploy --name yellowslot-testnet`.
+export const ACTIVE_CHAIN: ChainConfig = CHAINS.mainnet;
 
 export const LOG_CHUNK_SIZE = 4900n;
 export const MAX_DURATION_SECONDS = 30 * 24 * 60 * 60;

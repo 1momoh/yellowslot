@@ -1,4 +1,6 @@
-# Mainnet checklist (BSC, chain 56) — not deployed yet
+# Mainnet checklist (BSC, chain 56) — DEPLOYED 23 Nov 2026 (see DEPLOYMENTS.md)
+
+Status: steps 1-7 done (deployed 0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af, verified BscScan + Sourcify, site on mainnet, keeper timer ON, funded 0.001 BNB). Remaining: step 8-9 (your own raffle, X post, form).
 
 Addresses (checked read-only on 23 Nov 2026):
 - Agent ID registry 0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F — "SPACE ID Agent ID" / "AI"
