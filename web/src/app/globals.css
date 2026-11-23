@@ -243,25 +243,101 @@ summary:focus-visible,
 }
 
 .site-footer {
-  border-top: 1px solid var(--border-soft);
-  padding: 28px 0 40px;
+  padding: 0 0 36px;
   color: var(--fade);
   font-size: 13px;
   background: var(--bg-carbon);
 }
 
-.footer-inner {
+.footer-wrap {
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* Counterfoil perforation: the footer is the torn-off stub of the page. */
+.footer-perf {
+  height: 1px;
+  margin-bottom: 18px;
+  background-image: linear-gradient(to right, var(--border) 55%, transparent 0);
+  background-size: 10px 1px;
+  background-repeat: repeat-x;
+}
+
+.footer-main {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 16px 32px;
   flex-wrap: wrap;
 }
 
-.footer-links {
+.footer-credit {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--paper);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.footer-mark {
+  flex: none;
+  display: block;
+}
+
+.footer-credit a,
+.footer-nav a {
+  color: inherit;
+  text-decoration: none;
+  transition: color 120ms ease;
+}
+
+.footer-credit a {
+  border-bottom: 1px solid var(--border-control);
+}
+
+.footer-credit a:hover,
+.footer-credit a:focus-visible {
+  color: var(--yellow);
+  border-bottom-color: var(--yellow);
+}
+
+.footer-nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 18px;
+  gap: 8px 24px;
+  font-size: 13px;
+}
+
+.footer-nav a {
+  color: var(--fade);
+}
+
+.footer-nav a:hover,
+.footer-nav a:focus-visible {
+  color: var(--paper);
+}
+
+.footer-fine {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fade);
+  opacity: 0.75;
+}
+
+@media (max-width: 640px) {
+  .footer-main {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .footer-credit {
+    align-items: flex-start;
+  }
+  .footer-mark {
+    margin-top: 2px;
+  }
 }
 
 /* ============================================================
