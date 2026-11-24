@@ -1,4 +1,5 @@
 import type { RaffleSummary, SlotDropSummary } from "./chain";
+import { isUnsafeAmountWei } from "./config";
 import { formatUtcDate } from "./format";
 
 export interface DropDisplayStatus {
@@ -128,7 +129,7 @@ export function getRaffleStatus(
  * across tickets, drop rows, tabs, and the command panel.
  */
 export function getSlotStatus(
-  s: Pick<SlotDropSummary, "closed" | "claimedCount" | "maxSlots" | "endTime" | "tokenAllowed">,
+  s: Pick<SlotDropSummary, "closed" | "claimedCount" | "maxSlots" | "endTime" | "tokenAllowed" | "price">,
   nowSec: number,
   paused = false
 ): DropDisplayStatus {
@@ -188,6 +189,17 @@ export function getSlotStatus(
       panelMessage: "This drop's payment currency is currently unavailable.",
     };
   }
+  if (isUnsafeAmountWei(s.price)) {
+    return {
+      isOpen: false,
+      isPaused: false,
+      isEnded: false,
+      stamp: "Unavailable",
+      closingLabel: "Unavailable",
+      panelHeading: "Temporarily unavailable",
+      panelMessage: "This drop's price exceeds the supported limit.",
+    };
+  }
   return {
     isOpen: true,
     isPaused: false,
@@ -208,7 +220,7 @@ export function getRaffleClosingLabel(
 }
 
 export function getSlotClosingLabel(
-  s: Pick<SlotDropSummary, "closed" | "claimedCount" | "maxSlots" | "endTime" | "tokenAllowed">,
+  s: Pick<SlotDropSummary, "closed" | "claimedCount" | "maxSlots" | "endTime" | "tokenAllowed" | "price">,
   nowSec: number,
   paused = false
 ): string {
@@ -216,7 +228,7 @@ export function getSlotClosingLabel(
 }
 
 export function getSlotDisplayStamp(
-  s: Pick<SlotDropSummary, "closed" | "claimedCount" | "maxSlots" | "endTime" | "tokenAllowed">,
+  s: Pick<SlotDropSummary, "closed" | "claimedCount" | "maxSlots" | "endTime" | "tokenAllowed" | "price">,
   nowSec: number,
   paused = false
 ): string {

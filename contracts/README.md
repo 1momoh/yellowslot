@@ -24,7 +24,7 @@ Raffles are free to enter. If the draw is missed, the prize goes back to the cre
 
 - **Free entry & exact deadlines**:
   - **Entry / claim cutoff**: Entries (`enterRaffle`, free apart from gas) and slot claims (`claimSlot`) are accepted strictly while `block.timestamp < endTime` and spots remain. Membership requires `registry.balanceOf(msg.sender) > 0`, deduplicated by `bytes32(uint256(uint160(msg.sender)))`.
-  - **Mandatory draw bounty**: Every raffle escrows a native BNB `drawBounty` between `MIN_DRAW_BOUNTY` (`0.0005 BNB`) and `MAX_DRAW_BOUNTY` (`0.05 BNB`) so drawing is always profitable for any caller (winner, keeper, or third party).
+  - **Mandatory draw bounty**: Every raffle escrows a native BNB `drawBounty` between `MIN_DRAW_BOUNTY` (`0.0005 BNB`) and `MAX_DRAW_BOUNTY` (`0.05 BNB`), meant to cover the caller's gas at normal BSC gas prices (no guarantee during gas spikes). *(Note: the deployed contract source comment on `MIN_DRAW_BOUNTY` says "always profitable", but it is not guaranteed.)*
   - **Commit (`closeAndCommit`)**: Permissionless once `block.timestamp >= endTime` **or** `entrantCount == maxEntrants` (with `entrantCount > 0`). Freezes the entrant set and sets `targetBlock = block.number + commitDelayBlocks` (default `20` blocks, ~9s on BSC).
   - **Draw & payout (`draw`)**: Permissionless once `block.number > targetBlock + 5` (from `targetBlock + 6`, finality guard) and `block.number <= targetBlock + revealWindowBlocks` (`7,800` blocks / ~58.5 min when EIP-2935 history contract has code at deploy time, else `250` blocks). Computes `seed = keccak256(abi.encode(h0, h1, h2, id, entrantCount, address(this), block.chainid))` and `winnerIndex = uint256(seed) % entrantCount`, then pushes the prize to the winner and `drawBounty` to `msg.sender` in the same transaction (with pull-credit fallback emitting `PrizeCredited` / `BountyCredited`, and `RaffleDrawn.bountyPaidTo` reflecting the actual direct payee).
   - **Void (`voidRaffle`) — no re-roll ever**: Permissionless **only** if `state == Committed` and `block.number > targetBlock + revealWindowBlocks`. Permanently sets `Voided` and returns the full prize AND `drawBounty` to the creator (push, credit fallback emitting `ReturnCredited`). Raffles with entrants cannot be voided while uncommitted. Entrants paid only gas (entry is free).
@@ -33,7 +33,7 @@ Raffles are free to enter. If the draw is missed, the prize goes back to the cre
 
 ## Owner permissions
 
-`YellowSlot` has an immutable `operator` address set at deployment (there is no owner-transfer function, no proxy/upgradability, no token minting, no protocol tax, and no sweep or arbitrary withdrawal function). All other contract parameters (`registry`, `commitDelayBlocks`, `historyContract`, `hasBlockHistory`, `revealWindowBlocks`) are `immutable`.
+`YellowSlot` has an immutable `operator` address set at deployment: on BSC Mainnet it is a single fixed wallet (`0x031d61cdD18571B9eE034F2d8Ab39E47E0138A8b`) that cannot be transferred or rotated, and its key is kept offline. There is no owner-transfer function, no proxy/upgradability, no token minting, no protocol tax, and no sweep or arbitrary withdrawal function. All other contract parameters (`registry`, `commitDelayBlocks`, `historyContract`, `hasBlockHistory`, `revealWindowBlocks`) are `immutable`.
 
 | Function | Who can call | What it does | Can it touch user funds? |
 | --- | --- | --- | --- |
@@ -64,7 +64,7 @@ Set the required environment variables (never commit `.env`):
 
 - `BSC_TESTNET_RPC` — BSC Testnet RPC URL
 - `BSCSCAN_API_KEY` — BscScan API key (for verification)
-- `PRIVATE_KEY` — Deployer private key (funded with tBNB/BNB)
+- `MAINNET_DEPLOYER_PK` (chain 56 only) or `DEPLOYER_PK` / `PRIVATE_KEY` (chain 97 only; `Deploy.s.sol` never reads `MAINNET_DEPLOYER_PK` on testnet) — Deployer private key read from the environment inside `Deploy.s.sol` via `vm.envOr` (never passed on argv). Set optional `EXPECTED_DEPLOYER` to enforce the deployer address whenever supplied.
 - `OPERATOR_ADDRESS` (or `OPERATOR`) — **Required on all chains** (explicit non-zero operator address)
 - Optional overrides: `REGISTRY_ADDRESS` (deploys `MockAgentRegistry` if unset on chain 97), `COMMIT_DELAY_BLOCKS` (default `20`, range `16..64`), `USDT_ADDRESS`. The EIP-2935 history contract is unconditionally pinned to `0x0000F90827F1C53a10cb7A02335B175320002935` on chains 56 and 97.
 - Mainnet (chain 56) additionally requires `ALLOW_MAINNET=1`, pins `REGISTRY_ADDRESS` to `0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F` (never deploys the mock), and restricts any initial `USDT_ADDRESS` to the pinned BSC USDT address `0x55d398326f99059fF775485246999027B3197955`.
@@ -72,7 +72,6 @@ Set the required environment variables (never commit `.env`):
 ```bash
 forge script script/Deploy.s.sol:Deploy \
   --rpc-url bsc_testnet \
-  --private-key "$PRIVATE_KEY" \
   --broadcast
 ```
 

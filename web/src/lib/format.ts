@@ -47,13 +47,13 @@ export function slotStampLabel(
   maxSlots: number,
   endTime: number,
   nowSec: number,
-  opts?: { paused?: boolean; tokenAllowed?: boolean }
+  opts?: { paused?: boolean; tokenAllowed?: boolean; unsupportedPrice?: boolean }
 ): string {
   if (claimed >= maxSlots) return "Sold out";
   if (closed) return "Closed";
   if (nowSec >= endTime) return "Ended";
   if (opts?.paused) return "Paused";
-  if (opts?.tokenAllowed === false) return "Unavailable";
+  if (opts?.tokenAllowed === false || opts?.unsupportedPrice) return "Unavailable";
   return "Open";
 }
 

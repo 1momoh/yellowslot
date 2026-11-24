@@ -34,6 +34,7 @@ import { RaffleTicketCard } from "@/components/TicketCard";
 import { TermsBadge } from "@/components/TermsBadge";
 import { CommandPanel } from "@/components/CommandPanel";
 import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
+import { WithdrawBalancePanel } from "@/components/WithdrawBalancePanel";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
 import { ErrorNotice } from "@/components/ErrorNotice";
 
@@ -86,7 +87,7 @@ function RaffleDetailInner() {
   }, [raffleIdKey]);
 
   const load = useCallback(
-    async (silent = false) => {
+    async (silent = false, bustCache = false) => {
       const reqId = ++reqIdRef.current;
       if (!raffleId) {
         inFlightRef.current = false;
@@ -109,7 +110,8 @@ function RaffleDetailInner() {
         const data = await fetchRaffleDetail(
           raffleId,
           entrantPage * ENTRANT_PAGE_SIZE,
-          ENTRANT_PAGE_SIZE
+          ENTRANT_PAGE_SIZE,
+          bustCache
         );
         if (reqId !== reqIdRef.current) return;
         setRaffle(data);
@@ -131,23 +133,32 @@ function RaffleDetailInner() {
     [raffleId, entrantPage]
   );
 
+  // Terminal raffle states: Completed (3), Voided (4), Refunded (5).
+  // Keep polling with cache-busting until drop logs cover the on-chain snapshot and pass consistency checks.
+  const isTerminalRaffle =
+    raffle !== null && (raffle.state === 3 || raffle.state === 4 || raffle.state === 5);
+  const isTerminalAndComplete = isTerminalRaffle && !raffle.logsError;
+
   useEffect(() => {
-    load(false);
+    load(false, false);
+  }, [load]);
+
+  useEffect(() => {
+    if (isTerminalAndComplete) return;
+    const needsFreshLogs = isTerminalRaffle && Boolean(raffle?.logsError);
     const refreshIfIdle = () => {
       if (!inFlightRef.current) {
-        void load(true);
+        void load(true, needsFreshLogs);
       }
     };
     const intervalMs = raffle?.state === 2 ? 4_000 : 20_000;
     const intervalId = window.setInterval(refreshIfIdle, intervalMs);
     window.addEventListener("focus", refreshIfIdle);
     return () => {
-      reqIdRef.current += 1;
-      inFlightRef.current = false;
       window.clearInterval(intervalId);
       window.removeEventListener("focus", refreshIfIdle);
     };
-  }, [load, raffle?.state]);
+  }, [load, raffle?.state, raffle?.logsError, isTerminalRaffle, isTerminalAndComplete]);
 
   const expectedTerms: ExpectedTermsFields | undefined = useMemo(() => {
     if (!activeSummary) return undefined;
@@ -373,7 +384,13 @@ function RaffleDetailInner() {
         wallet={wallet}
         onWalletChange={setWallet}
         findEntryNumber={findEntryNumber}
-        onSuccessRefresh={() => load(true)}
+        onSuccessRefresh={() => load(true, true)}
+      />
+
+      <WithdrawBalancePanel
+        wallet={wallet}
+        refreshKey={snapshotLocalMs ?? 0}
+        onWithdrawn={() => load(true, true)}
       />
 
       {/* Committed countdown (waiting for targetBlock + 6) */}
@@ -631,6 +648,12 @@ function RaffleDetailInner() {
 
         <details className="panel tech-details">
           <summary>Technical details</summary>
+          {raffle?.logsError && (
+            <div className="notice" style={{ marginTop: 10 }}>
+              Event log history may be incomplete (showing recent blocks only). On-chain raffle state
+              is live.
+            </div>
+          )}
           <ul className="data-list" style={{ fontSize: 12, marginTop: 10 }}>
             <li className="data-row">
               <span className="muted">Scheduled end time</span>

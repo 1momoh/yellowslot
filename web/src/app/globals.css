@@ -1939,3 +1939,30 @@ details {
     transition: none;
   }
 }
+
+/* Create: custom duration (days + hours), sits under the How long tabs like a ticket stub field */
+.duration-custom {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px dashed var(--border);
+  background: var(--bg-inset);
+}
+
+.duration-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono), monospace;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fade);
+}
+
+.duration-unit .input {
+  width: 84px;
+  text-align: right;
+}

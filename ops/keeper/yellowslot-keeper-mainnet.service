@@ -1,0 +1,20 @@
+[Unit]
+Description=YellowSlot keeper (BSC MAINNET, oneshot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=yskeeper
+Group=yskeeper
+WorkingDirectory=/opt/yellowslot-keeper
+StateDirectory=yellowslot-keeper-mainnet
+EnvironmentFile=/etc/yellowslot/keeper-mainnet.env
+ExecStart=/opt/yellowslot-keeper/bin/node /opt/yellowslot-keeper/keeper.mjs
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

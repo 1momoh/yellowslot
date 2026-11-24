@@ -113,10 +113,16 @@ export async function rpcCall(
   throw lastErr;
 }
 
+export function isBudgetExhaustedError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const msg = String((err as { message?: string }).message ?? "").toLowerCase();
+  return msg.includes("budget exhausted");
+}
+
 /** viem transport backed by rpcCall (viem's own retries disabled; rotation handles failover). */
 export function rotatingTransport(
   urls: readonly string[],
-  opts: { timeoutMs?: number; shuffle?: boolean } = {}
+  opts: { timeoutMs?: number; shuffle?: boolean; maxAttempts?: number; budget?: FetchBudget } = {}
 ): Transport {
   return custom(
     {

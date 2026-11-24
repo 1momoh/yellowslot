@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS terms_quota (
+  day TEXT PRIMARY KEY,
+  count INTEGER NOT NULL
+);

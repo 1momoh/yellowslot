@@ -33,6 +33,10 @@ export default function AboutPage() {
             <h2 className="display" style={{ fontSize: 28 }}>
               What the operator can do
             </h2>
+            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+              The operator is a single fixed wallet set at deployment and cannot be transferred.
+              Its key is kept offline. It cannot touch user funds.
+            </p>
             <ul className="data-list" style={{ fontSize: 14 }}>
               <li className="data-row" style={{ alignItems: "flex-start" }}>
                 <span style={{ fontWeight: 600 }}>Pause new activity</span>

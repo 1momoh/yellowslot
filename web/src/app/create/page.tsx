@@ -21,7 +21,6 @@ import { ERC20_ABI } from "@/lib/abi/erc20";
 import {
   checkCreatorAgentId,
   fetchLatestBlockTimestamp,
-  fetchNativeCredits,
 } from "@/lib/chain";
 import {
   beginSenderLookup,
@@ -53,6 +52,7 @@ import {
 import { makeWalletClient } from "@/lib/wallet";
 import { getPublicClient } from "@/lib/client";
 import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
+import { WithdrawBalancePanel } from "@/components/WithdrawBalancePanel";
 import { CopyBlock, copyTextToClipboard } from "@/components/CopyBlock";
 import { ErrorNotice } from "@/components/ErrorNotice";
 
@@ -66,6 +66,7 @@ const DURATION_PRESETS = [
 ] as const;
 
 const MAX_HOURS = Math.floor(MAX_DURATION_SECONDS / 3600);
+const MAX_CUSTOM_DAYS = Math.floor(MAX_HOURS / 24);
 const MAX_TITLE_CHARS = 80;
 const MAX_DESCRIPTION_CHARS = 500;
 
@@ -92,6 +93,9 @@ export default function CreatePage() {
   const [maxSlotsStr, setMaxSlotsStr] = useState("100");
   const [maxEntrantsStr, setMaxEntrantsStr] = useState("500");
   const [durationHours, setDurationHours] = useState("72");
+  const [customDuration, setCustomDuration] = useState(false);
+  const [customDaysStr, setCustomDaysStr] = useState("2");
+  const [customHoursStr, setCustomHoursStr] = useState("0");
   const [tokenMode, setTokenMode] = useState<"native" | "usdt">("native");
   const [agentWalletInput, setAgentWalletInput] = useState("");
 
@@ -99,7 +103,7 @@ export default function CreatePage() {
   const [usdtDecimalsLoading, setUsdtDecimalsLoading] = useState(false);
   const [usdtDecimalsError, setUsdtDecimalsError] = useState<string | null>(null);
 
-  const [chainBaseSec, setChainBaseSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const [chainBaseSec, setChainBaseSec] = useState<number | null>(null);
 
   // Auto-published terms + generated agent command (bound to immutable snapshot)
   const publishSeqRef = useRef(0);
@@ -110,7 +114,6 @@ export default function CreatePage() {
 
   // Secondary path: Binance Wallet direct create
   const [wallet, setWallet] = useState<ConnectedWalletState | null>(null);
-  const [credits, setCredits] = useState<bigint>(0n);
   const [eligibilityBySender, setEligibilityBySender] = useState<CreatorEligibilityMap>({});
   const eligibilityReqSeqRef = useRef(0);
   const activeLookupTimersRef = useRef<Map<string, number>>(new Map());
@@ -132,25 +135,9 @@ export default function CreatePage() {
   }, []);
 
   useEffect(() => {
+    setChainBaseSec(Math.floor(Date.now() / 1000));
     loadChainTimestamp();
   }, [loadChainTimestamp]);
-
-  const refreshCredits = useCallback(async (account: Address) => {
-    try {
-      const next = await fetchNativeCredits(account);
-      setCredits(next);
-    } catch {
-      // ignore transient credit read failure
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!wallet) {
-      setCredits(0n);
-      return;
-    }
-    refreshCredits(wallet.account);
-  }, [wallet, refreshCredits]);
 
   // Resolve normalized senders once:
   // - commandSender is shared by both primary eligibility lookup and BAW command generation
@@ -361,6 +348,17 @@ export default function CreatePage() {
   const validDuration =
     Number.isInteger(parsedHours) && parsedHours >= 1 && parsedHours <= MAX_HOURS;
 
+  // Custom duration: whole days + hours, 1 hour .. MAX_DURATION (contract: endTime <= now + 30 days).
+  const applyCustomDuration = (daysStr: string, hoursStr: string) => {
+    const d = daysStr.trim() === "" ? 0 : /^\d+$/.test(daysStr.trim()) ? Number(daysStr.trim()) : NaN;
+    const h = hoursStr.trim() === "" ? 0 : /^\d+$/.test(hoursStr.trim()) ? Number(hoursStr.trim()) : NaN;
+    if (!Number.isFinite(d) || !Number.isFinite(h) || h > 23) {
+      setDurationHours("invalid");
+      return;
+    }
+    setDurationHours(String(d * 24 + h));
+  };
+
   const parsedPrizeWei = useMemo(
     () => parseStrictDecimal(prizeAmountStr, 18),
     [prizeAmountStr]
@@ -559,7 +557,10 @@ export default function CreatePage() {
   async function handleCopyCreateCommand() {
     if (primaryCreatorHasNoAgentId) return;
     const cmd =
-      prepared && prepared.snapshotKey === formSnapshotKey
+      prepared &&
+      prepared.snapshotKey === formSnapshotKey &&
+      // Rebuild terms + calldata if the prepared deadline is close or past (contract: endTime > block.timestamp).
+      prepared.endTime > Math.floor(Date.now() / 1000) + 600
         ? prepared
         : await publishAndBuildCommand();
     if (!cmd) return;
@@ -576,7 +577,10 @@ export default function CreatePage() {
     setCreatedDropHref(null);
 
     const cmd =
-      prepared && prepared.snapshotKey === formSnapshotKey
+      prepared &&
+      prepared.snapshotKey === formSnapshotKey &&
+      // Rebuild terms + calldata if the prepared deadline is close or past (contract: endTime > block.timestamp).
+      prepared.endTime > Math.floor(Date.now() / 1000) + 600
         ? prepared
         : await publishAndBuildCommand();
     if (!cmd) return;
@@ -735,45 +739,6 @@ export default function CreatePage() {
     }
   }
 
-  async function handleWithdrawCredits() {
-    if (!wallet || wrongChain || credits === 0n) return;
-    setSubmitting(true);
-    setSubmitError(null);
-    try {
-      const pc = getPublicClient();
-      const wc = makeWalletClient(wallet.provider, wallet.account);
-      await pc.simulateContract({
-        address: ACTIVE_CHAIN.yellowSlotAddress,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "withdraw",
-        args: [ZERO_ADDRESS],
-        account: wallet.account,
-      });
-      const hash = await wc.writeContract({
-        address: ACTIVE_CHAIN.yellowSlotAddress,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "withdraw",
-        args: [ZERO_ADDRESS],
-        account: wallet.account,
-        chain: wc.chain,
-      });
-      setTxHash(hash);
-      setTxStatus("pending");
-      const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
-      if (receipt.status === "reverted") {
-        setTxStatus("reverted");
-        setSubmitError(new Error("execution reverted"));
-      } else {
-        setTxStatus("confirmed");
-        await refreshCredits(wallet.account);
-      }
-    } catch (err) {
-      setSubmitError(err);
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
   const rawPayloadJson = prepared
     ? JSON.stringify(
         prepared.bundle.approveStep
@@ -788,7 +753,12 @@ export default function CreatePage() {
       )
     : "";
 
-  const estimatedEndTime = validDuration ? chainBaseSec + parsedHours * 3600 : chainBaseSec + 86400;
+  const estimatedEndTime =
+    chainBaseSec !== null
+      ? validDuration
+        ? chainBaseSec + parsedHours * 3600
+        : chainBaseSec + 86400
+      : null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 24, maxWidth: 680, width: "100%", marginInline: "auto" }}>
@@ -887,24 +857,83 @@ export default function CreatePage() {
           </div>
         )}
 
-        {/* How long: 1 day / 3 days / 7 days */}
+        {/* How long: 1 day / 3 days / 7 days / Custom */}
         <div className="field">
           <span className="field-label">How long</span>
-          <div className="tab-row" style={{ gap: 8 }}>
+          <div className="tab-row" style={{ gap: 8, flexWrap: "wrap" }}>
             {DURATION_PRESETS.map((p) => (
               <button
                 key={p.hours}
                 type="button"
-                className={`tab-btn${parsedHours === p.hours ? " active" : ""}`}
-                onClick={() => setDurationHours(String(p.hours))}
+                className={`tab-btn${!customDuration && parsedHours === p.hours ? " active" : ""}`}
+                onClick={() => {
+                  setCustomDuration(false);
+                  setDurationHours(String(p.hours));
+                }}
               >
                 {p.label}
               </button>
             ))}
+            <button
+              type="button"
+              className={`tab-btn${customDuration ? " active" : ""}`}
+              aria-expanded={customDuration}
+              onClick={() => {
+                setCustomDuration(true);
+                applyCustomDuration(customDaysStr, customHoursStr);
+              }}
+            >
+              Custom
+            </button>
           </div>
-          <span className="muted mono" style={{ fontSize: 12 }}>
-            Closes {formatUtcDate(estimatedEndTime)}
-          </span>
+          {customDuration && (
+            <div className="duration-custom">
+              <label className="duration-unit">
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  max={MAX_CUSTOM_DAYS}
+                  step={1}
+                  className="input input-mono"
+                  aria-label="Days"
+                  value={customDaysStr}
+                  onChange={(e) => {
+                    setCustomDaysStr(e.target.value);
+                    applyCustomDuration(e.target.value, customHoursStr);
+                  }}
+                />
+                <span>days</span>
+              </label>
+              <label className="duration-unit">
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  max={23}
+                  step={1}
+                  className="input input-mono"
+                  aria-label="Hours"
+                  value={customHoursStr}
+                  onChange={(e) => {
+                    setCustomHoursStr(e.target.value);
+                    applyCustomDuration(customDaysStr, e.target.value);
+                  }}
+                />
+                <span>hours</span>
+              </label>
+            </div>
+          )}
+          {customDuration && !validDuration ? (
+            <span className="text-error" style={{ fontSize: 12 }}>
+              Pick between 1 hour and {MAX_CUSTOM_DAYS} days (the contract limit).
+            </span>
+          ) : (
+            <span className="muted mono" style={{ fontSize: 12 }}>
+              {estimatedEndTime !== null ? `Closes ${formatUtcDate(estimatedEndTime)}` : "Closes —"}
+              {customDuration ? ` · 1 hour to ${MAX_CUSTOM_DAYS} days` : ""}
+            </span>
+          )}
         </div>
 
         {/* More options (collapsed) */}
@@ -957,7 +986,7 @@ export default function CreatePage() {
                 </div>
                 <div className="field">
                   <label className="field-label" htmlFor="max-entrants">
-                    Max entrants (1–{MAX_ENTRANTS.toLocaleString()})
+                    Max entrants (1–{MAX_ENTRANTS.toLocaleString("en-US")})
                   </label>
                   <input
                     id="max-entrants"
@@ -972,22 +1001,6 @@ export default function CreatePage() {
                 </div>
               </>
             )}
-
-            <div className="field">
-              <label className="field-label" htmlFor="custom-hours">
-                Custom duration (hours, 1–{MAX_HOURS})
-              </label>
-              <input
-                id="custom-hours"
-                type="number"
-                min={1}
-                max={MAX_HOURS}
-                step={1}
-                className="input input-mono"
-                value={durationHours}
-                onChange={(e) => setDurationHours(e.target.value)}
-              />
-            </div>
 
             <div className="field">
               <label className="field-label" htmlFor="extra-desc">
@@ -1209,34 +1222,6 @@ export default function CreatePage() {
           <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
             <WalletBar wallet={wallet} onChange={setWallet} compact />
 
-            {wallet && credits > 0n && (
-              <div
-                className="panel-inset"
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  flexWrap: "wrap",
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>Withdrawable balance</div>
-                  <div className="mono text-yellow tabular" style={{ fontSize: 15 }}>
-                    {formatTokenAmount(credits, ZERO_ADDRESS, { exact: true })}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={!!wrongChain || submitting}
-                  onClick={handleWithdrawCredits}
-                >
-                  Withdraw {ACTIVE_CHAIN.nativeSymbol}
-                </button>
-              </div>
-            )}
-
             {walletHasNoAgentId && (
               <div className="notice notice-error" role="alert">
                 You need an Agent ID to create a drop. Use your Binance Agent ID wallet (
@@ -1293,6 +1278,12 @@ export default function CreatePage() {
           </div>
         </details>
       </div>
+
+      <WithdrawBalancePanel
+        wallet={wallet}
+        agentAddress={commandSender}
+        refreshKey={txStatus === "confirmed" ? 1 : 0}
+      />
     </div>
   );
 }

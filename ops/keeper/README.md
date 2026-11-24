@@ -36,7 +36,7 @@ sudo chmod 600 /etc/yellowslot/keeper-testnet.env
 sudo chown yskeeper:yskeeper /etc/yellowslot/keeper-testnet.env
 ```
 
-`yellowslot-keeper.service` sets `StateDirectory=yellowslot-keeper`, so systemd automatically provisions writable `/var/lib/yellowslot-keeper` owned by `yskeeper:yskeeper` under `ProtectSystem=strict` (matching `STATE_DIR=/var/lib/yellowslot-keeper` in `keeper.env.example`).
+`yellowslot-keeper.service` (testnet) sets `StateDirectory=yellowslot-keeper` and `EnvironmentFile=/etc/yellowslot/keeper-testnet.env`. `yellowslot-keeper-mainnet.service` (BSC mainnet) sets `StateDirectory=yellowslot-keeper-mainnet` and `EnvironmentFile=/etc/yellowslot/keeper-mainnet.env`. Systemd automatically provisions writable `/var/lib/yellowslot-keeper` or `/var/lib/yellowslot-keeper-mainnet` owned by `yskeeper:yskeeper` under `ProtectSystem=strict`.
 
 Environment variables:
 
@@ -57,24 +57,30 @@ Environment variables:
 
 - **Startup checks**: verifies `eth_chainId` matches `CHAIN_ID`, `YELLOWSLOT_ADDRESS` has bytecode, and the contract responds to `revealWindowBlocks()`, `raffleCount()`, and `canDraw(uint256)`.
 - **Global draw priority**: collects eligible actions across all active raffles first and runs all `draw` actions before any `refundEmpty`, `closeAndCommit`, or `voidRaffle`.
-- **Process-lifetime lock & pending reconciliation**: acquires an exclusive lock (`STATE_DIR/lock-*.lock`) released on exit/signals (with stale lock takeover if PID is dead or >10 min old), stops broadcasting while any send is unresolved, distinguishes RPC errors from missing txs, clears consumed nonces after 10 min, and replaces stuck unconsumed nonces with higher capped gas (max 2 retries).
+- **Process-lifetime lock & pending reconciliation**: acquires an atomic lock (`STATE_DIR/lock-*.lock` via temp file + `fs.linkSync`) released on exit/signals (never steals a live PID's lock; reclaims only if the recorded PID is dead/invalid and the lock file is >30s old; on contention logs `skipped_lock_held` and exits `0`), retains `pendingTx` until `pending.nonce` is confirmed consumed across configured RPCs or replaced at the same nonce, cancels obsolete actions at `pending.nonce` with a 0-value self-transfer (within `MAX_GAS_PRICE_GWEI`), treats already-at-gas-cap as replacement-exhausted, and keeps reads/logging running while skipping new sends if an unresolved nonce remains blocked.
 - **Pinned batched scans**: skips known terminal raffles (`Completed`, `Voided`, `Refunded`) and reads active raffles via `multicall` (with pinned sequential fallback) at one block height.
 - **Post-commit follow-up**: reads the mined `DrawCommitted` event (or confirmed `getRaffle`) for `targetBlock` and polls through `targetBlock + 6` (up to 90s), stopping immediately on terminal state.
 - **Structured secret-free logs**: outputs JSON with whitelisted fields only (`action`, `raffleId`, `txHash`, `gasUsed`, `status`, `errorCategory`); never prints raw provider errors or RPC URLs.
-- **Exit codes**: exits non-zero if any action fails or reverts so `systemd` surfaces failures.
+- **Exit codes**: exits `0` on clean runs and benign `skipped_lock_held` overlaps; exits non-zero if any action fails or reverts so `systemd` surfaces failures.
 
 ## Systemd Installation (Every 2 Minutes)
 
-Included unit files:
-- [`yellowslot-keeper.service`](yellowslot-keeper.service)
-- [`yellowslot-keeper.timer`](yellowslot-keeper.timer)
+Included unit files for both networks:
+- Testnet (chain 97): [`yellowslot-keeper.service`](yellowslot-keeper.service) + [`yellowslot-keeper.timer`](yellowslot-keeper.timer) (`EnvironmentFile=/etc/yellowslot/keeper-testnet.env`, `StateDirectory=yellowslot-keeper`)
+- Mainnet (chain 56): [`yellowslot-keeper-mainnet.service`](yellowslot-keeper-mainnet.service) + [`yellowslot-keeper-mainnet.timer`](yellowslot-keeper-mainnet.timer) (`EnvironmentFile=/etc/yellowslot/keeper-mainnet.env`, `StateDirectory=yellowslot-keeper-mainnet`)
 
 ```bash
+# Mainnet
+sudo cp yellowslot-keeper-mainnet.service yellowslot-keeper-mainnet.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now yellowslot-keeper-mainnet.timer
+sudo systemctl list-timers yellowslot-keeper-mainnet.timer
+journalctl -u yellowslot-keeper-mainnet.service -n 50 --no-pager
+
+# Testnet
 sudo cp yellowslot-keeper.service yellowslot-keeper.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now yellowslot-keeper.timer
-sudo systemctl list-timers yellowslot-keeper.timer
-journalctl -u yellowslot-keeper.service -n 50 --no-pager
 ```
 
 ## Gas-Per-Run Estimate (Foundry Gas Report)

@@ -13,8 +13,8 @@ HISTORY=0x0000F90827F1C53a10cb7A02335B175320002935
 USDT=0x55d398326f99059fF775485246999027B3197955
 COMMIT_DELAY=${COMMIT_DELAY_BLOCKS:-20}
 OPERATOR_ADDR=${OPERATOR:-$MAINNET_DEPLOYER_ADDR}   # set OPERATOR=<your multisig/hardware wallet> to override
-DEPLOYER=$(cast wallet address --private-key "$MAINNET_DEPLOYER_PK")
-[ "$DEPLOYER" = "$MAINNET_DEPLOYER_ADDR" ] || { echo "deployer key/address mismatch"; exit 1; }
+DEPLOYER="$MAINNET_DEPLOYER_ADDR"
+[ -n "${MAINNET_DEPLOYER_PK:-}" ] || { echo "MAINNET_DEPLOYER_PK is not set in .env"; exit 1; }
 
 echo "== Preflight (read-only) =="
 [ "$(cast chain-id --rpc-url "$RPC")" = "56" ] || { echo "RPC is not BSC mainnet"; exit 1; }
@@ -29,16 +29,18 @@ echo "gas price $(cast gas-price --rpc-url "$RPC") wei"
 ( cd contracts && forge test -q )
 echo "tests: all passed"
 
-export ALLOW_MAINNET=1 OPERATOR="$OPERATOR_ADDR" USDT_ADDRESS="$USDT" REGISTRY_ADDRESS="$REG" COMMIT_DELAY_BLOCKS="$COMMIT_DELAY"
+# Deploy.s.sol reads MAINNET_DEPLOYER_PK from the environment and checks EXPECTED_DEPLOYER via vm.addr(pk)
+# so the private key is never passed on argv.
+export ALLOW_MAINNET=1 OPERATOR="$OPERATOR_ADDR" EXPECTED_DEPLOYER="$DEPLOYER" USDT_ADDRESS="$USDT" REGISTRY_ADDRESS="$REG" COMMIT_DELAY_BLOCKS="$COMMIT_DELAY"
 cd contracts
 if [ "${CONFIRM:-}" != "DEPLOY_MAINNET" ]; then
   echo "== Simulation only (no broadcast) =="
-  forge script script/Deploy.s.sol:Deploy --rpc-url "$RPC" --private-key "$MAINNET_DEPLOYER_PK" 2>&1 | grep -viE "private|key" | grep -E "YellowSlot|Estimated|gas|SIMULATION|rror" | tail -12
+  forge script script/Deploy.s.sol:Deploy --rpc-url "$RPC" 2>&1 | grep -viE "private|key" | grep -E "Deployer|YellowSlot|Estimated|gas|SIMULATION|rror" | tail -12
   echo "Dry run only. To deploy: CONFIRM=DEPLOY_MAINNET $0"
   exit 0
 fi
 echo "== BROADCASTING TO BSC MAINNET =="
-forge script script/Deploy.s.sol:Deploy --rpc-url "$RPC" --private-key "$MAINNET_DEPLOYER_PK" --broadcast --slow \
+forge script script/Deploy.s.sol:Deploy --rpc-url "$RPC" --broadcast --slow \
   --verify --verifier etherscan --chain 56 --etherscan-api-key "$ETHERSCAN_API_KEY" 2>&1 | grep -viE "private|key" | tail -30
 python3 - <<'PY'
 import json

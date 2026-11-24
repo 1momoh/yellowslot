@@ -41,9 +41,11 @@ import { bsc, bscTestnet } from "viem/chains";
 const BSC_BLOCK_TIME_SEC = 0.45;
 const POST_COMMIT_FOLLOWUP_MAX_SEC = 90;
 const FINALITY_OFFSET_BLOCKS = 6n; // draw allowed from targetBlock + 6 (block.number > targetBlock + 5)
-const LOCK_STALE_MS = 10 * 60 * 1000; // 10 minutes
+const LOCK_DEAD_GRACE_MS = 30 * 1000; // 30 seconds before reclaiming a dead/invalid lock
 const PENDING_STALE_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_REPLACE_RETRIES = 2;
+const MAX_DROPPED_RESUBMIT_RETRIES = 2;
+const MAX_CANCEL_RETRIES = 2;
 
 const ACTION_PRIORITY = {
   draw: 0,
@@ -248,12 +250,17 @@ function parseArgs(argv) {
  * the next run reconciles it instead of re-planning the action with a new nonce.
  * A definite rejection calls `rollback()` and rethrows.
  */
-async function signPersistBroadcast(cfg, publicClient, request, { gasPrice, gas, nonce }, persist, rollback) {
-  const data = encodeFunctionData({ abi: request.abi, functionName: request.functionName, args: request.args });
+async function signPersistBroadcastRaw(
+  cfg,
+  publicClient,
+  { to, data, value = 0n, gasPrice, gas, nonce, previousHash = null },
+  persist,
+  rollback
+) {
   const serialized = await cfg.account.signTransaction({
-    to: request.address,
+    to,
     data,
-    value: 0n,
+    value,
     gas,
     gasPrice,
     nonce,
@@ -261,26 +268,81 @@ async function signPersistBroadcast(cfg, publicClient, request, { gasPrice, gas,
     type: "legacy",
   });
   const hash = keccak256(serialized);
-  persist(hash);
+  persist(hash, serialized);
   try {
     await publicClient.sendRawTransaction({ serializedTransaction: serialized });
   } catch (err) {
     // Treat every broadcast error as ambiguous (keep the persisted hash for reconciliation) unless the
     // node clearly rejected the transaction itself.
     const m = String(err?.shortMessage || err?.message || "").toLowerCase();
+    // "already known" is ambiguous (the node may hold exactly these bytes), so keep the candidate hash.
+    void previousHash;
     const definiteReject =
-      m.includes("insufficient funds") ||
+      !m.includes("already known") &&
+      (m.includes("insufficient funds") ||
       m.includes("intrinsic gas") ||
       m.includes("underpriced") ||
+      m.includes("fee too low") ||
+      m.includes("gas price too low") ||
       m.includes("exceeds block gas limit") ||
       m.includes("invalid sender") ||
-      m.includes("invalid transaction");
+      m.includes("invalid transaction"));
     if (definiteReject) {
       rollback();
       throw err;
     }
   }
   return hash;
+}
+
+// Highest confirmed ("latest") nonce reported by any configured RPC; null if none answered.
+async function maxConfirmedNonceAcrossRpcs(cfg) {
+  const urls = cfg.rpcUrl.split(",").map((u) => u.trim()).filter(Boolean);
+  const results = await Promise.all(
+    urls.map(async (url) => {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 5000);
+        t.unref?.();
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "eth_getTransactionCount",
+            params: [cfg.account.address, "latest"],
+          }),
+          signal: ctrl.signal,
+        });
+        const j = await res.json();
+        clearTimeout(t);
+        return typeof j?.result === "string" ? Number(BigInt(j.result)) : null;
+      } catch {
+        return null;
+      }
+    })
+  );
+  const ok = results.filter((n) => Number.isInteger(n));
+  return ok.length ? Math.max(...ok) : null;
+}
+
+async function signPersistBroadcast(
+  cfg,
+  publicClient,
+  request,
+  { gasPrice, gas, nonce, previousHash = null },
+  persist,
+  rollback
+) {
+  const data = encodeFunctionData({ abi: request.abi, functionName: request.functionName, args: request.args });
+  return signPersistBroadcastRaw(
+    cfg,
+    publicClient,
+    { to: request.address, data, value: 0n, gasPrice, gas, nonce, previousHash },
+    persist,
+    rollback
+  );
 }
 
 function loadConfig() {
@@ -361,15 +423,24 @@ function isPidAlive(pid) {
   }
 }
 
-function writeLockExclusive(lockFile) {
-  const fd = fs.openSync(lockFile, "wx", 0o600);
+function writeLockAtomic(lockFile) {
+  const tmpFile = `${lockFile}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
+  const payload = JSON.stringify({
+    pid: process.pid,
+    ts: new Date().toISOString(),
+    startedAtMs: Date.now(),
+  });
+  fs.writeFileSync(tmpFile, payload, { mode: 0o600 });
   try {
-    fs.writeFileSync(
-      fd,
-      JSON.stringify({ pid: process.pid, ts: new Date().toISOString(), startedAtMs: Date.now() })
-    );
+    // Hard-link is atomic and fails with EEXIST if lockFile already exists;
+    // lockFile is never observable in an empty or half-written state.
+    fs.linkSync(tmpFile, lockFile);
   } finally {
-    fs.closeSync(fd);
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore temp cleanup error
+    }
   }
 }
 
@@ -409,51 +480,58 @@ function installLockHandlers() {
 function acquireProcessLock(lockFile) {
   fs.mkdirSync(path.dirname(lockFile), { recursive: true });
   try {
-    writeLockExclusive(lockFile);
+    writeLockAtomic(lockFile);
   } catch (err) {
     if (!err || err.code !== "EEXIST") throw err;
 
-    // Inspect existing lock to determine if it is stale (dead PID or older than 10 min)
+    // Inspect existing lock: NEVER steal a live owner's lock based on time.
+    // Reclaim only if the recorded PID is dead/invalid AND the lock file is older than 30 s.
     let lockPid = NaN;
-    let lockAgeMs = LOCK_STALE_MS + 1;
+    let lockAgeMs = 0;
+    let statMissing = false;
     try {
-      const raw = fs.readFileSync(lockFile, "utf8");
-      const parsed = JSON.parse(raw);
-      lockPid = Number(parsed?.pid);
-      const startedAt = Number(parsed?.startedAtMs) || Date.parse(parsed?.ts);
-      if (Number.isFinite(startedAt) && startedAt > 0) {
-        lockAgeMs = Date.now() - startedAt;
+      const st = fs.statSync(lockFile);
+      lockAgeMs = Date.now() - st.mtimeMs;
+    } catch (statErr) {
+      if (statErr && statErr.code === "ENOENT") {
+        statMissing = true;
       } else {
-        lockAgeMs = Date.now() - fs.statSync(lockFile).mtimeMs;
+        throw new Error("lock_held");
       }
-    } catch {
+    }
+
+    if (!statMissing) {
       try {
-        lockAgeMs = Date.now() - fs.statSync(lockFile).mtimeMs;
+        const raw = fs.readFileSync(lockFile, "utf8");
+        const parsed = JSON.parse(raw);
+        lockPid = Number(parsed?.pid);
       } catch {
-        lockAgeMs = LOCK_STALE_MS + 1;
+        lockPid = NaN;
+      }
+
+      if (isPidAlive(lockPid)) {
+        throw new Error("lock_held");
+      }
+
+      if (lockAgeMs <= LOCK_DEAD_GRACE_MS) {
+        throw new Error("lock_held");
+      }
+
+      logEvent("warn", {
+        event: "lock_stale_takeover",
+        status: "recovered",
+        staleReason: "pid_not_alive",
+      });
+
+      try {
+        fs.unlinkSync(lockFile);
+      } catch {
+        // ignore race if another process removed it
       }
     }
 
-    const alive = isPidAlive(lockPid);
-    const stale = !alive || lockAgeMs > LOCK_STALE_MS;
-    if (!stale) {
-      throw new Error("lock_held");
-    }
-
-    logEvent("warn", {
-      event: "lock_stale_takeover",
-      status: "recovered",
-      staleReason: !alive ? "pid_not_alive" : "age_exceeded",
-    });
-
     try {
-      fs.unlinkSync(lockFile);
-    } catch {
-      // ignore race if another process removed it
-    }
-
-    try {
-      writeLockExclusive(lockFile);
+      writeLockAtomic(lockFile);
     } catch (retryErr) {
       if (retryErr && retryErr.code === "EEXIST") {
         throw new Error("lock_held");
@@ -470,14 +548,28 @@ function loadState(stateFile) {
   try {
     const raw = fs.readFileSync(stateFile, "utf8");
     const parsed = JSON.parse(raw);
+    const rawFloor = Number(parsed.nonceFloor);
+    const nonceFloor = Number.isInteger(rawFloor) && rawFloor >= 0 ? rawFloor : 0;
     return {
       lowestNonTerminalId: Number(parsed.lowestNonTerminalId || 1),
       terminalIds: Array.isArray(parsed.terminalIds) ? parsed.terminalIds.map(Number) : [],
       pendingTx: parsed.pendingTx || null,
+      nonceFloor,
     };
   } catch {
-    return { lowestNonTerminalId: 1, terminalIds: [], pendingTx: null };
+    return { lowestNonTerminalId: 1, terminalIds: [], pendingTx: null, nonceFloor: 0 };
   }
+}
+
+function advanceNonceFloor(state, minNextNonce) {
+  const n = Number(minNextNonce);
+  if (!Number.isInteger(n) || n < 0) return false;
+  const current = Number.isInteger(state.nonceFloor) && state.nonceFloor >= 0 ? state.nonceFloor : 0;
+  if (n > current) {
+    state.nonceFloor = n;
+    return true;
+  }
+  return false;
 }
 
 function saveState(stateFile, state) {
@@ -505,19 +597,510 @@ function markTerminal(state, idNum) {
   state.terminalIds = state.terminalIds.filter((id) => id >= state.lowestNonTerminalId);
 }
 
-async function replacePendingTx(publicClient, walletClient, cfg, state, stateFile, pending, txInMempool) {
-  const retries = Number(pending.retries || 0);
-  if (retries >= MAX_REPLACE_RETRIES) {
-    logEvent("error", {
-      event: "pending_replace_exhausted",
+async function getMaxConfirmedNonce(publicClient, rpcClients, address) {
+  const clients = rpcClients && rpcClients.length > 0 ? rpcClients : [publicClient];
+  const results = await Promise.allSettled(
+    clients.map((c) => c.getTransactionCount({ address, blockTag: "latest" }))
+  );
+  let maxNonce = null;
+  let lastErr = null;
+  for (const r of results) {
+    if (r.status === "fulfilled") {
+      const n = Number(r.value);
+      if (maxNonce === null || n > maxNonce) maxNonce = n;
+    } else {
+      lastErr = r.reason;
+    }
+  }
+  if (maxNonce === null) {
+    throw lastErr || new Error("failed_to_read_confirmed_nonce");
+  }
+  return maxNonce;
+}
+
+async function rebroadcastExhaustedRawTx(
+  publicClient,
+  cfg,
+  state,
+  stateFile,
+  pending,
+  errorCategory,
+  opts = {}
+) {
+  let rebroadcastAttempted = false;
+  let rebroadcastOk = false;
+
+  // For an obsolete action only a signed cancellation may be rebroadcast; resending the stale action
+  // would revert on-chain and burn gas.
+  const rawAllowed = !opts.isObsolete || pending.kind === "cancel";
+  if (!cfg.dryRun && cfg.account && pending.rawTx && rawAllowed) {
+    rebroadcastAttempted = true;
+    try {
+      await publicClient.sendRawTransaction({ serializedTransaction: pending.rawTx });
+      rebroadcastOk = true;
+    } catch (err) {
+      const m = String(err?.shortMessage || err?.message || "").toLowerCase();
+      if (m.includes("already known")) {
+        rebroadcastOk = true;
+      }
+    }
+    return {
+      clear: false,
+      failed: true,
+      exhausted: true,
+      errorCategory,
+      rebroadcastAttempted,
+      rebroadcastOk,
+    };
+  }
+
+  // Legacy pending record without rawTx: rebuild and sign a same-nonce replacement for the same action
+  // (or a same-nonce 0-value self-cancel if obsolete) at a bumped gas price within MAX_GAS_PRICE_GWEI.
+  // If the gas cap prevents a bump, return so runOnce logs one error per run while future runs keep
+  // checking whether the nonce got consumed.
+  const hasNonce = pending.nonce !== undefined && pending.nonce !== null;
+  if (!cfg.dryRun && cfg.account && !pending.rawTx && hasNonce) {
+    const nonce = Number(pending.nonce);
+    const isCancelOrObsolete =
+      Boolean(opts.isObsolete) || pending.kind === "cancel" || pending.action === "cancel";
+    const prevGasPrice = BigInt(pending.gasPriceWei || "0");
+    const cap = cfg.maxGasPriceWei;
+    const minBumped =
+      prevGasPrice > 0n
+        ? (prevGasPrice * 115n + 99n) / 100n > prevGasPrice
+          ? (prevGasPrice * 115n + 99n) / 100n
+          : prevGasPrice + 1n
+        : 0n;
+
+    if (prevGasPrice >= cap || minBumped > cap) {
+      return {
+        clear: false,
+        failed: true,
+        exhausted: true,
+        errorCategory: "legacy_pending_gas_cap_prevents_bump",
+        rebroadcastAttempted: false,
+        rebroadcastOk: false,
+      };
+    }
+
+    try {
+      const networkGasPrice = await publicClient.getGasPrice();
+      const desired = minBumped > networkGasPrice ? minBumped : networkGasPrice;
+      const bumpedGasPrice = desired <= cap ? desired : cap;
+
+      if (isCancelOrObsolete) {
+        const gasLimit = 21_000n;
+        const maxCostWei = gasLimit * bumpedGasPrice;
+        const balance = await publicClient.getBalance({ address: cfg.account.address });
+        if (balance < maxCostWei) {
+          return {
+            clear: false,
+            failed: true,
+            exhausted: true,
+            errorCategory: "insufficient_funds",
+            rebroadcastAttempted: false,
+            rebroadcastOk: false,
+          };
+        }
+
+        rebroadcastAttempted = true;
+        const rebuiltHash = await signPersistBroadcastRaw(
+          cfg,
+          publicClient,
+          {
+            to: cfg.account.address,
+            data: "0x",
+            value: 0n,
+            gasPrice: bumpedGasPrice,
+            gas: gasLimit,
+            nonce,
+            previousHash: pending.txHash,
+          },
+          (h, serialized) => {
+            state.pendingTx = {
+              ...pending,
+              kind: "cancel",
+              action: "cancel",
+              originalAction: pending.originalAction || pending.action,
+              txHash: h,
+              rawTx: serialized,
+              nonce,
+              gasPriceWei: bumpedGasPrice.toString(),
+              gasLimit: gasLimit.toString(),
+              submittedAt: new Date().toISOString(),
+              submittedAtMs: Date.now(),
+            };
+            saveState(stateFile, state);
+          },
+          () => {
+            state.pendingTx = pending;
+            saveState(stateFile, state);
+          }
+        );
+
+        rebroadcastOk = true;
+        logEvent("warn", {
+          event: "pending_legacy_rebuilt",
+          action: "cancel",
+          raffleId: pending.raffleId,
+          txHash: rebuiltHash,
+          nonce,
+          gasPriceGwei: formatGwei(bumpedGasPrice),
+          status: "submitted",
+        });
+
+        try {
+          const receipt = await publicClient.waitForTransactionReceipt({
+            hash: rebuiltHash,
+            timeout: 60_000,
+          });
+          advanceNonceFloor(state, nonce + 1);
+          state.pendingTx = null;
+          saveState(stateFile, state);
+          logEvent("info", {
+            event: "pending_obsolete_cancelled",
+            action: "cancel",
+            raffleId: pending.raffleId,
+            txHash: rebuiltHash,
+            nonce,
+            gasUsed: receipt.gasUsed,
+            status: receipt.status,
+          });
+          return { clear: true, failed: false };
+        } catch {
+          return {
+            clear: false,
+            failed: true,
+            exhausted: true,
+            errorCategory,
+            rebroadcastAttempted: true,
+            rebroadcastOk: true,
+          };
+        }
+      } else if (opts.request) {
+        const estimatedGas = await publicClient.estimateContractGas({
+          address: cfg.yellowSlotAddress,
+          abi: KEEPER_ABI,
+          functionName: pending.action,
+          args: [BigInt(pending.raffleId)],
+          account: cfg.account.address,
+        });
+        const gasLimit = (estimatedGas * 120n) / 100n;
+        const maxCostWei = gasLimit * bumpedGasPrice;
+        const balance = await publicClient.getBalance({ address: cfg.account.address });
+        if (balance < maxCostWei || balance < cfg.minBalanceWei) {
+          return {
+            clear: false,
+            failed: true,
+            exhausted: true,
+            errorCategory: "insufficient_funds",
+            rebroadcastAttempted: false,
+            rebroadcastOk: false,
+          };
+        }
+
+        rebroadcastAttempted = true;
+        const rebuiltHash = await signPersistBroadcast(
+          cfg,
+          publicClient,
+          opts.request,
+          { gasPrice: bumpedGasPrice, gas: gasLimit, nonce, previousHash: pending.txHash },
+          (h, serialized) => {
+            state.pendingTx = {
+              ...pending,
+              kind: "action",
+              txHash: h,
+              rawTx: serialized,
+              nonce,
+              gasPriceWei: bumpedGasPrice.toString(),
+              gasLimit: gasLimit.toString(),
+              submittedAt: new Date().toISOString(),
+              submittedAtMs: Date.now(),
+            };
+            saveState(stateFile, state);
+          },
+          () => {
+            state.pendingTx = pending;
+            saveState(stateFile, state);
+          }
+        );
+
+        rebroadcastOk = true;
+        logEvent("warn", {
+          event: "pending_legacy_rebuilt",
+          action: pending.action,
+          raffleId: pending.raffleId,
+          txHash: rebuiltHash,
+          nonce,
+          gasPriceGwei: formatGwei(bumpedGasPrice),
+          status: "submitted",
+        });
+
+        try {
+          const receipt = await publicClient.waitForTransactionReceipt({
+            hash: rebuiltHash,
+            timeout: 60_000,
+          });
+          advanceNonceFloor(state, nonce + 1);
+          state.pendingTx = null;
+          saveState(stateFile, state);
+          const ok = receipt.status === "success";
+          logEvent(ok ? "info" : "error", {
+            event: "pending_reconciled",
+            action: pending.action,
+            raffleId: pending.raffleId,
+            txHash: rebuiltHash,
+            nonce,
+            gasUsed: receipt.gasUsed,
+            status: receipt.status,
+            ...(ok ? {} : { errorCategory: "tx_reverted" }),
+          });
+          return { clear: true, failed: !ok };
+        } catch {
+          return {
+            clear: false,
+            failed: true,
+            exhausted: true,
+            errorCategory,
+            rebroadcastAttempted: true,
+            rebroadcastOk: true,
+          };
+        }
+      }
+    } catch {
+      return {
+        clear: false,
+        failed: true,
+        exhausted: true,
+        errorCategory,
+        rebroadcastAttempted,
+        rebroadcastOk: false,
+      };
+    }
+  }
+
+  return {
+    clear: false,
+    failed: true,
+    exhausted: true,
+    errorCategory,
+    rebroadcastAttempted,
+    rebroadcastOk,
+  };
+}
+
+async function sendCancelSelfTransfer(
+  publicClient,
+  cfg,
+  state,
+  stateFile,
+  pending,
+  nonce,
+  txInMempool
+) {
+  const isAlreadyCancel = pending.kind === "cancel" || pending.action === "cancel";
+  const cancelRetries = Number(pending.cancelRetries || 0);
+  const prevGasPrice = BigInt(pending.gasPriceWei || "0");
+  const cap = cfg.maxGasPriceWei;
+  const atCap = prevGasPrice >= cap;
+
+  if (cfg.dryRun || !cfg.account) {
+    logEvent("warn", {
+      event: "pending_cancel_skipped",
       action: pending.action,
       raffleId: pending.raffleId,
       txHash: pending.txHash,
-      retries,
-      status: "failed",
-      errorCategory: "replace_retries_exhausted",
+      nonce,
+      status: "pending",
     });
     return { clear: false, failed: true };
+  }
+
+  // Track cancellation attempts separately from the original action's retries.
+  // Once bounded cancellation attempts are exhausted (even from rejected initial cancels)
+  // or a cancel is already in mempool at gas cap, rebroadcast the last signed raw tx at this nonce.
+  if (cancelRetries >= MAX_CANCEL_RETRIES) {
+    return rebroadcastExhaustedRawTx(
+      publicClient,
+      cfg,
+      state,
+      stateFile,
+      pending,
+      "cancel_retries_exhausted",
+      { isObsolete: true }
+    );
+  }
+  if (isAlreadyCancel && atCap && txInMempool) {
+    return rebroadcastExhaustedRawTx(
+      publicClient,
+      cfg,
+      state,
+      stateFile,
+      pending,
+      "cancel_gas_cap_reached",
+      { isObsolete: true }
+    );
+  }
+
+  try {
+    const networkGasPrice = await publicClient.getGasPrice();
+    let cancelGasPrice;
+    if (atCap) {
+      // Dropped from mempool (or initial cancel when original action was at cap): use cap at the same nonce.
+      cancelGasPrice = cap;
+    } else {
+      const bumped =
+        prevGasPrice > 0n
+          ? (prevGasPrice * 115n + 99n) / 100n > prevGasPrice
+            ? (prevGasPrice * 115n + 99n) / 100n
+            : prevGasPrice + 1n
+          : networkGasPrice;
+      const desired = bumped > networkGasPrice ? bumped : networkGasPrice;
+      cancelGasPrice = desired <= cap ? desired : cap;
+    }
+
+    const gasLimit = 21_000n;
+    const maxCostWei = gasLimit * cancelGasPrice;
+    const balance = await publicClient.getBalance({ address: cfg.account.address });
+    if (balance < maxCostWei) {
+      logEvent("error", {
+        event: "insufficient_balance",
+        action: "cancel",
+        raffleId: pending.raffleId,
+        nonce,
+        balanceBnb: formatEther(balance),
+        estimatedCostBnb: formatEther(maxCostWei),
+        status: "failed",
+        errorCategory: "insufficient_funds",
+      });
+      return { clear: false, failed: true };
+    }
+
+    const nextCancelRetries = isAlreadyCancel ? cancelRetries + 1 : 0;
+    const cancelHash = await signPersistBroadcastRaw(
+      cfg,
+      publicClient,
+      {
+        to: cfg.account.address,
+        data: "0x",
+        value: 0n,
+        gasPrice: cancelGasPrice,
+        gas: gasLimit,
+        nonce,
+        previousHash: pending.txHash,
+      },
+      (h, serialized) => {
+        state.pendingTx = {
+          ...pending,
+          kind: "cancel",
+          action: "cancel",
+          originalAction: pending.originalAction || pending.action,
+          txHash: h,
+          rawTx: serialized,
+          nonce,
+          gasPriceWei: cancelGasPrice.toString(),
+          gasLimit: gasLimit.toString(),
+          submittedAt: new Date().toISOString(),
+          submittedAtMs: Date.now(),
+          retries: Number(pending.retries || 0),
+          cancelRetries: nextCancelRetries,
+        };
+        saveState(stateFile, state);
+      },
+      () => {
+        state.pendingTx = {
+          ...pending,
+          cancelRetries: cancelRetries + 1,
+        };
+        saveState(stateFile, state);
+      }
+    );
+
+    logEvent("warn", {
+      event: isAlreadyCancel ? "pending_cancel_replaced" : "pending_obsolete_cancel_sent",
+      action: "cancel",
+      raffleId: pending.raffleId,
+      txHash: cancelHash,
+      nonce,
+      cancelRetries: nextCancelRetries,
+      gasPriceGwei: formatGwei(cancelGasPrice),
+      status: "submitted",
+    });
+
+    try {
+      const receipt = await publicClient.waitForTransactionReceipt({
+        hash: cancelHash,
+        timeout: 60_000,
+      });
+      advanceNonceFloor(state, nonce + 1);
+      state.pendingTx = null;
+      saveState(stateFile, state);
+      logEvent("info", {
+        event: "pending_obsolete_cancelled",
+        action: "cancel",
+        raffleId: pending.raffleId,
+        txHash: cancelHash,
+        nonce,
+        gasUsed: receipt.gasUsed,
+        status: receipt.status,
+      });
+      return { clear: true, failed: false };
+    } catch (waitErr) {
+      logEvent("warn", {
+        event: "tx_wait_failed",
+        action: "cancel",
+        raffleId: pending.raffleId,
+        txHash: cancelHash,
+        nonce,
+        status: "pending",
+        errorCategory: classifyError(waitErr),
+      });
+      return { clear: false, failed: true };
+    }
+  } catch (err) {
+    logEvent("error", {
+      event: "pending_cancel_failed",
+      action: "cancel",
+      raffleId: pending.raffleId,
+      txHash: pending.txHash,
+      nonce,
+      status: "failed",
+      errorCategory: classifyError(err),
+    });
+    return { clear: false, failed: true };
+  }
+}
+
+async function replacePendingTx(publicClient, walletClient, cfg, state, stateFile, pending, txInMempool) {
+  const isCancel = pending.kind === "cancel" || pending.action === "cancel";
+  const retries = Number(pending.retries || 0);
+  const resubmitRetries = Number(pending.resubmitRetries || (pending.resubmittedAtCap ? 1 : 0));
+  const raffleId = BigInt(pending.raffleId);
+  const action = pending.action;
+  const nonce = Number(pending.nonce);
+  const prevGasPrice = BigInt(pending.gasPriceWei || "0");
+
+  // If we are already tracking a self-transfer cancellation at this nonce, manage it with its own cancelRetries budget.
+  if (isCancel) {
+    return sendCancelSelfTransfer(publicClient, cfg, state, stateFile, pending, nonce, txInMempool);
+  }
+
+  // Check on-chain whether the original action is now obsolete (terminal state or simulate reverts).
+  // Because pending.nonce is still unconsumed, obsolete actions MUST be cancelled at pending.nonce
+  // with a 0-value self-transfer so the nonce is freed before clearing pendingTx.
+  let isObsolete = false;
+  try {
+    const r = await publicClient.readContract({
+      address: cfg.yellowSlotAddress,
+      abi: KEEPER_ABI,
+      functionName: "getRaffle",
+      args: [raffleId],
+    });
+    if (isTerminalState(Number(r.state))) {
+      isObsolete = true;
+    }
+  } catch {
+    // Fall through to simulateContract check below
   }
 
   if (cfg.dryRun || !walletClient || !cfg.account) {
@@ -526,69 +1109,187 @@ async function replacePendingTx(publicClient, walletClient, cfg, state, stateFil
       action: pending.action,
       raffleId: pending.raffleId,
       txHash: pending.txHash,
+      nonce,
       status: "pending",
     });
     return { clear: false, failed: true };
   }
 
-  const raffleId = BigInt(pending.raffleId);
-  const action = pending.action;
-  const nonce = Number(pending.nonce);
-
-  let request;
-  try {
-    const sim = await publicClient.simulateContract({
-      address: cfg.yellowSlotAddress,
-      abi: KEEPER_ABI,
-      functionName: action,
-      args: [raffleId],
-      account: cfg.account.address,
-    });
-    request = sim.request;
-  } catch (err) {
-    const category = classifyError(err);
-    if (category === "contract_revert" && !txInMempool) {
-      // Original tx was dropped and action is no longer valid (e.g. already settled by another caller)
-      logEvent("info", {
-        event: "pending_obsolete_cleared",
-        action,
-        raffleId: pending.raffleId,
-        txHash: pending.txHash,
-        status: "cleared",
+  let request = null;
+  if (!isObsolete) {
+    try {
+      const sim = await publicClient.simulateContract({
+        address: cfg.yellowSlotAddress,
+        abi: KEEPER_ABI,
+        functionName: action,
+        args: [raffleId],
+        account: cfg.account.address,
       });
-      state.pendingTx = null;
-      saveState(stateFile, state);
-      return { clear: true, failed: false };
+      request = sim.request;
+    } catch (err) {
+      const category = classifyError(err);
+      if (category === "contract_revert") {
+        isObsolete = true;
+      } else {
+        logEvent("error", {
+          event: "pending_replace_sim_failed",
+          action,
+          raffleId: pending.raffleId,
+          txHash: pending.txHash,
+          nonce,
+          status: "failed",
+          errorCategory: category,
+        });
+        return { clear: false, failed: true };
+      }
     }
-    logEvent("error", {
-      event: "pending_replace_sim_failed",
-      action,
-      raffleId: pending.raffleId,
-      txHash: pending.txHash,
-      status: "failed",
-      errorCategory: category,
-    });
-    return { clear: false, failed: true };
+  }
+
+  if (isObsolete) {
+    return sendCancelSelfTransfer(publicClient, cfg, state, stateFile, pending, nonce, txInMempool);
+  }
+
+  const cap = action === "draw" ? cfg.maxGasPriceWei * 2n : cfg.maxGasPriceWei;
+  const atGasCap = prevGasPrice >= cap;
+  const replacementExhausted = retries >= MAX_REPLACE_RETRIES || atGasCap;
+
+  // Treat "already at gas cap" as replacement-exhausted.
+  // Never clear pendingTx while pending.nonce is unconsumed; never allocate a new nonce.
+  // Allow bounded same-nonce resubmissions when dropped from mempool; once all bounded attempts
+  // are exhausted, keep rebroadcasting the last signed raw tx at pending.nonce each run.
+  if (replacementExhausted) {
+    if (!txInMempool && resubmitRetries < MAX_DROPPED_RESUBMIT_RETRIES) {
+      try {
+        const networkGasPrice = await publicClient.getGasPrice();
+        const basePrice = prevGasPrice > networkGasPrice ? prevGasPrice : networkGasPrice;
+        const resubmitGasPrice = basePrice <= cap ? basePrice : cap;
+
+        const estimatedGas = await publicClient.estimateContractGas({
+          address: cfg.yellowSlotAddress,
+          abi: KEEPER_ABI,
+          functionName: action,
+          args: [raffleId],
+          account: cfg.account.address,
+        });
+        const gasLimit = (estimatedGas * 120n) / 100n;
+        const maxCostWei = gasLimit * resubmitGasPrice;
+
+        const balance = await publicClient.getBalance({ address: cfg.account.address });
+        if (balance < maxCostWei || balance < cfg.minBalanceWei) {
+          logEvent("error", {
+            event: "insufficient_balance",
+            action,
+            raffleId: pending.raffleId,
+            nonce,
+            balanceBnb: formatEther(balance),
+            estimatedCostBnb: formatEther(maxCostWei),
+            status: "failed",
+            errorCategory: "insufficient_funds",
+          });
+          return { clear: false, failed: true };
+        }
+
+        const nextResubmitRetries = resubmitRetries + 1;
+        const newHash = await signPersistBroadcast(
+          cfg,
+          publicClient,
+          request,
+          { gasPrice: resubmitGasPrice, gas: gasLimit, nonce, previousHash: pending.txHash },
+          (h, serialized) => {
+            state.pendingTx = {
+              ...pending,
+              kind: "action",
+              txHash: h,
+              rawTx: serialized,
+              nonce,
+              gasPriceWei: resubmitGasPrice.toString(),
+              gasLimit: gasLimit.toString(),
+              submittedAt: new Date().toISOString(),
+              submittedAtMs: Date.now(),
+              retries,
+              resubmitRetries: nextResubmitRetries,
+            };
+            saveState(stateFile, state);
+          },
+          () => {
+            state.pendingTx = {
+              ...pending,
+              resubmitRetries: nextResubmitRetries,
+            };
+            saveState(stateFile, state);
+          }
+        );
+
+        logEvent("warn", {
+          event: "pending_dropped_same_nonce_resubmit",
+          action,
+          raffleId: pending.raffleId,
+          txHash: newHash,
+          nonce,
+          resubmitRetries: nextResubmitRetries,
+          gasPriceGwei: formatGwei(resubmitGasPrice),
+          status: "submitted",
+        });
+
+        try {
+          const receipt = await publicClient.waitForTransactionReceipt({
+            hash: newHash,
+            timeout: 60_000,
+          });
+          advanceNonceFloor(state, nonce + 1);
+          state.pendingTx = null;
+          saveState(stateFile, state);
+          const ok = receipt.status === "success";
+          logEvent(ok ? "info" : "error", {
+            event: "pending_reconciled",
+            action,
+            raffleId: pending.raffleId,
+            txHash: newHash,
+            nonce,
+            gasUsed: receipt.gasUsed,
+            status: receipt.status,
+            ...(ok ? {} : { errorCategory: "tx_reverted" }),
+          });
+          return { clear: true, failed: !ok };
+        } catch (waitErr) {
+          logEvent("warn", {
+            event: "tx_wait_failed",
+            action,
+            raffleId: pending.raffleId,
+            txHash: newHash,
+            nonce,
+            status: "pending",
+            errorCategory: classifyError(waitErr),
+          });
+          return { clear: false, failed: true };
+        }
+      } catch (err) {
+        logEvent("error", {
+          event: "pending_replace_failed",
+          action,
+          raffleId: pending.raffleId,
+          txHash: pending.txHash,
+          nonce,
+          status: "failed",
+          errorCategory: classifyError(err),
+        });
+        return { clear: false, failed: true };
+      }
+    }
+
+    return rebroadcastExhaustedRawTx(
+      publicClient,
+      cfg,
+      state,
+      stateFile,
+      pending,
+      atGasCap ? "gas_cap_reached" : "replace_retries_exhausted",
+      { isObsolete: false, request }
+    );
   }
 
   try {
     const networkGasPrice = await publicClient.getGasPrice();
-    const prevGasPrice = BigInt(pending.gasPriceWei || "0");
-    const cap = action === "draw" ? cfg.maxGasPriceWei * 2n : cfg.maxGasPriceWei;
-
-    if (prevGasPrice >= cap) {
-      logEvent("error", {
-        event: "pending_replace_cap_reached",
-        action,
-        raffleId: pending.raffleId,
-        txHash: pending.txHash,
-        gasPriceGwei: formatGwei(prevGasPrice),
-        capGwei: formatGwei(cap),
-        status: "failed",
-        errorCategory: "gas_cap_reached",
-      });
-      return { clear: false, failed: true };
-    }
 
     const bumpedFromPrev =
       prevGasPrice > 0n
@@ -615,6 +1316,7 @@ async function replacePendingTx(publicClient, walletClient, cfg, state, stateFil
         event: "insufficient_balance",
         action,
         raffleId: pending.raffleId,
+        nonce,
         balanceBnb: formatEther(balance),
         estimatedCostBnb: formatEther(maxCostWei),
         status: "failed",
@@ -628,11 +1330,13 @@ async function replacePendingTx(publicClient, walletClient, cfg, state, stateFil
       cfg,
       publicClient,
       request,
-      { gasPrice: replacementGasPrice, gas: gasLimit, nonce },
-      (h) => {
+      { gasPrice: replacementGasPrice, gas: gasLimit, nonce, previousHash: pending.txHash },
+      (h, serialized) => {
         state.pendingTx = {
           ...pending,
+          kind: "action",
           txHash: h,
+          rawTx: serialized,
           nonce,
           gasPriceWei: replacementGasPrice.toString(),
           gasLimit: gasLimit.toString(),
@@ -643,7 +1347,10 @@ async function replacePendingTx(publicClient, walletClient, cfg, state, stateFil
         saveState(stateFile, state);
       },
       () => {
-        state.pendingTx = pending;
+        state.pendingTx = {
+          ...pending,
+          retries: retries + 1,
+        };
         saveState(stateFile, state);
       }
     );
@@ -653,6 +1360,7 @@ async function replacePendingTx(publicClient, walletClient, cfg, state, stateFil
       action,
       raffleId: pending.raffleId,
       txHash: newHash,
+      nonce,
       retries: retries + 1,
       gasPriceGwei: formatGwei(replacementGasPrice),
       status: "submitted",
@@ -663,6 +1371,7 @@ async function replacePendingTx(publicClient, walletClient, cfg, state, stateFil
         hash: newHash,
         timeout: 60_000,
       });
+      advanceNonceFloor(state, nonce + 1);
       state.pendingTx = null;
       saveState(stateFile, state);
       const ok = receipt.status === "success";
@@ -671,6 +1380,7 @@ async function replacePendingTx(publicClient, walletClient, cfg, state, stateFil
         action,
         raffleId: pending.raffleId,
         txHash: newHash,
+        nonce,
         gasUsed: receipt.gasUsed,
         status: receipt.status,
         ...(ok ? {} : { errorCategory: "tx_reverted" }),
@@ -682,6 +1392,7 @@ async function replacePendingTx(publicClient, walletClient, cfg, state, stateFil
         action,
         raffleId: pending.raffleId,
         txHash: newHash,
+        nonce,
         status: "pending",
         errorCategory: classifyError(waitErr),
       });
@@ -693,6 +1404,7 @@ async function replacePendingTx(publicClient, walletClient, cfg, state, stateFil
       action,
       raffleId: pending.raffleId,
       txHash: pending.txHash,
+      nonce,
       status: "failed",
       errorCategory: classifyError(err),
     });
@@ -700,7 +1412,7 @@ async function replacePendingTx(publicClient, walletClient, cfg, state, stateFil
   }
 }
 
-async function reconcilePendingTx(publicClient, walletClient, cfg, state, stateFile) {
+async function reconcilePendingTx(publicClient, rpcClients, walletClient, cfg, state, stateFile) {
   if (!state.pendingTx) return { clear: true, failed: false };
   const pending = state.pendingTx;
 
@@ -712,10 +1424,14 @@ async function reconcilePendingTx(publicClient, walletClient, cfg, state, stateF
       action: pending.action,
       raffleId: pending.raffleId,
       txHash: pending.txHash,
+      nonce: pending.nonce,
       gasUsed: receipt.gasUsed,
       status: receipt.status,
       ...(receipt.status === "success" ? {} : { errorCategory: "tx_reverted" }),
     });
+    if (pending.nonce !== undefined && pending.nonce !== null) {
+      advanceNonceFloor(state, Number(pending.nonce) + 1);
+    }
     state.pendingTx = null;
     saveState(stateFile, state);
     return { clear: true, failed: receipt.status !== "success" };
@@ -726,6 +1442,7 @@ async function reconcilePendingTx(publicClient, walletClient, cfg, state, stateF
         action: pending.action,
         raffleId: pending.raffleId,
         txHash: pending.txHash,
+        nonce: pending.nonce,
         status: "pending",
         errorCategory: classifyError(err),
       });
@@ -745,6 +1462,7 @@ async function reconcilePendingTx(publicClient, walletClient, cfg, state, stateF
         action: pending.action,
         raffleId: pending.raffleId,
         txHash: pending.txHash,
+        nonce: pending.nonce,
         status: "pending",
         errorCategory: classifyError(err),
       });
@@ -753,20 +1471,21 @@ async function reconcilePendingTx(publicClient, walletClient, cfg, state, stateF
     txInMempool = false;
   }
 
-  // 3. Check confirmed nonce and age
+  // 3. Check confirmed nonce across configured RPCs (any RPC reporting latest > pending.nonce confirms consumption)
   let confirmedNonce = null;
   if (cfg.account) {
     try {
-      confirmedNonce = await publicClient.getTransactionCount({
-        address: cfg.account.address,
-        blockTag: "latest",
-      });
+      confirmedNonce = await getMaxConfirmedNonce(publicClient, rpcClients, cfg.account.address);
+      if (advanceNonceFloor(state, confirmedNonce)) {
+        saveState(stateFile, state);
+      }
     } catch (err) {
       logEvent("error", {
         event: "pending_rpc_error",
         action: pending.action,
         raffleId: pending.raffleId,
         txHash: pending.txHash,
+        nonce: pending.nonce,
         status: "pending",
         errorCategory: classifyError(err),
       });
@@ -780,15 +1499,18 @@ async function reconcilePendingTx(publicClient, walletClient, cfg, state, stateF
   const hasNonce = pending.nonce !== undefined && pending.nonce !== null;
   const nonceConsumed = hasNonce && confirmedNonce !== null && confirmedNonce > Number(pending.nonce);
 
-  // A pending hash older than 10 min (or not found) whose nonce is already consumed is cleared
-  if (nonceConsumed && (isStale || !txInMempool)) {
+  // Confirmed nonce > pending.nonce proves this nonce is permanently consumed on-chain
+  if (nonceConsumed) {
     logEvent("warn", {
       event: "pending_nonce_consumed",
       action: pending.action,
       raffleId: pending.raffleId,
       txHash: pending.txHash,
+      nonce: pending.nonce,
+      confirmedNonce,
       status: "cleared",
     });
+    advanceNonceFloor(state, Math.max(confirmedNonce, Number(pending.nonce) + 1));
     state.pendingTx = null;
     saveState(stateFile, state);
     return { clear: true, failed: false };
@@ -801,13 +1523,14 @@ async function reconcilePendingTx(publicClient, walletClient, cfg, state, stateF
       action: pending.action,
       raffleId: pending.raffleId,
       txHash: pending.txHash,
+      nonce: pending.nonce,
       status: "pending",
     });
     return { clear: false, failed: false };
   }
 
   // Nonce not consumed and tx is either stale (>10 min) or dropped from mempool:
-  // replace by same nonce with higher capped gas price (at most 2 retries)
+  // cancel obsolete actions at the same nonce or replace/resubmit at the same nonce.
   return replacePendingTx(publicClient, walletClient, cfg, state, stateFile, pending, txInMempool);
 }
 
@@ -963,10 +1686,20 @@ async function executeAction(
     return { ok: false, unresolved: false };
   }
 
-  const nonce = await publicClient.getTransactionCount({
-    address: cfg.account.address,
-    blockTag: "pending",
-  });
+  const pendingCount = Number(
+    await publicClient.getTransactionCount({
+      address: cfg.account.address,
+      blockTag: "pending",
+    })
+  );
+  // Ask every configured RPC for its confirmed count so a lagging first RPC can never hand us a consumed nonce.
+  const confirmedMax = await maxConfirmedNonceAcrossRpcs(cfg);
+  if (confirmedMax !== null && (!Number.isInteger(state.nonceFloor) || confirmedMax > state.nonceFloor)) {
+    state.nonceFloor = confirmedMax;
+    saveState(stateFile, state);
+  }
+  const floor = Number.isInteger(state.nonceFloor) && state.nonceFloor >= 0 ? state.nonceFloor : 0;
+  const nonce = Math.max(pendingCount, floor);
 
   // Persist pending tx hash + nonce + gasPrice BEFORE broadcasting so crashes/timeouts reconcile cleanly
   void walletClient;
@@ -975,9 +1708,11 @@ async function executeAction(
     publicClient,
     request,
     { gasPrice: chosenGasPrice, gas: gasLimit, nonce },
-    (h) => {
+    (h, serialized) => {
       state.pendingTx = {
+        kind: "action",
         txHash: h,
+        rawTx: serialized,
         nonce,
         raffleId: raffleId.toString(),
         action,
@@ -986,6 +1721,8 @@ async function executeAction(
         submittedAt: new Date().toISOString(),
         submittedAtMs: Date.now(),
         retries: 0,
+        resubmitRetries: 0,
+        cancelRetries: 0,
       };
       saveState(stateFile, state);
     },
@@ -1014,6 +1751,7 @@ async function executeAction(
     return { ok: false, unresolved: true };
   }
 
+  advanceNonceFloor(state, nonce + 1);
   state.pendingTx = null;
   saveState(stateFile, state);
 
@@ -1215,16 +1953,21 @@ async function pingHealthcheck(url) {
   }
 }
 
-async function runOnce(publicClient, walletClient, cfg) {
+async function runOnce(publicClient, rpcClients, walletClient, cfg) {
   const { stateFile } = getStatePaths(cfg);
   let hadFailure = false;
 
   const state = loadState(stateFile);
-  const pendingRes = await reconcilePendingTx(publicClient, walletClient, cfg, state, stateFile);
+  const pendingRes = await reconcilePendingTx(
+    publicClient,
+    rpcClients,
+    walletClient,
+    cfg,
+    state,
+    stateFile
+  );
   if (pendingRes.failed) hadFailure = true;
-  if (!pendingRes.clear) {
-    return { ok: false };
-  }
+  const sendsBlockedByPending = !pendingRes.clear || Boolean(state.pendingTx);
 
   const blockNumber = await publicClient.getBlockNumber();
   const count = await publicClient.readContract({
@@ -1286,6 +2029,31 @@ async function runOnce(publicClient, walletClient, cfg) {
     }
     return a.snap.id < b.snap.id ? -1 : a.snap.id > b.snap.id ? 1 : 0;
   });
+
+  if (sendsBlockedByPending) {
+    // Keep reads/logging running, skip sending new txs until the unresolved nonce clears,
+    // and log one clear error event per run.
+    logEvent("error", {
+      event: "pending_tx_blocking_sends",
+      kind: state.pendingTx?.kind ?? "action",
+      action: state.pendingTx?.action ?? "unknown",
+      raffleId: state.pendingTx?.raffleId ?? null,
+      txHash: state.pendingTx?.txHash ?? null,
+      nonce: state.pendingTx?.nonce ?? null,
+      blockNumber,
+      activeChecked: activeIds.length,
+      skippedActions: plannedActions.length,
+      status: "blocked",
+      errorCategory: pendingRes.errorCategory || "unresolved_pending_nonce",
+      ...(pendingRes.rebroadcastAttempted
+        ? {
+            rebroadcastAttempted: true,
+            rebroadcastOk: Boolean(pendingRes.rebroadcastOk),
+          }
+        : {}),
+    });
+    return { ok: false };
+  }
 
   let actionsAttempted = 0;
 
@@ -1388,7 +2156,19 @@ async function main() {
   const { lockFile } = getStatePaths(cfg);
 
   // Acquire process-lifetime lock before startup RPC checks / runs
-  acquireProcessLock(lockFile);
+  try {
+    acquireProcessLock(lockFile);
+  } catch (err) {
+    if (err && err.message === "lock_held") {
+      logEvent("info", {
+        event: "skipped_lock_held",
+        chainId: cfg.chainId,
+        status: "skipped",
+      });
+      return;
+    }
+    throw err;
+  }
 
   // RPC_URL may list several endpoints (comma-separated); viem fallback rotates on errors/timeouts.
   // Broadcasting the same signed tx to a second node is harmless (same hash).
@@ -1398,6 +2178,9 @@ async function main() {
       ? fallback(rpcList.map((u) => http(u, { timeout: 10_000, retryCount: 1 })), { rank: false, retryCount: 1 })
       : http(rpcList[0], { timeout: 15_000, retryCount: 2 });
   const publicClient = createPublicClient({ chain: cfg.chain, transport });
+  const rpcClients = rpcList.map((u) =>
+    createPublicClient({ chain: cfg.chain, transport: http(u, { timeout: 10_000, retryCount: 0 }) })
+  );
   const walletClient = cfg.account
     ? createWalletClient({ account: cfg.account, chain: cfg.chain, transport })
     : null;
@@ -1406,7 +2189,7 @@ async function main() {
 
   if (loopSeconds === null) {
     try {
-      const res = await runOnce(publicClient, walletClient, cfg);
+      const res = await runOnce(publicClient, rpcClients, walletClient, cfg);
       if (!res.ok) process.exitCode = 1;
     } catch (err) {
       logEvent("error", {
@@ -1432,7 +2215,7 @@ async function main() {
 
   while (true) {
     try {
-      await runOnce(publicClient, walletClient, cfg);
+      await runOnce(publicClient, rpcClients, walletClient, cfg);
     } catch (err) {
       logEvent("error", {
         event: "run_failed",
@@ -1446,10 +2229,17 @@ async function main() {
 
 main().catch((err) => {
   releaseActiveLock();
+  if (err && err.message === "lock_held") {
+    logEvent("info", {
+      event: "skipped_lock_held",
+      status: "skipped",
+    });
+    process.exit(0);
+  }
   logEvent("error", {
     event: "fatal",
     status: "failed",
-    errorCategory: err && err.message === "lock_held" ? "lock_held" : classifyError(err),
+    errorCategory: classifyError(err),
     detail: redactString(err instanceof Error ? err.name : "fatal"),
   });
   process.exit(1);

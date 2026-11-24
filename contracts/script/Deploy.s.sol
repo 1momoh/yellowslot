@@ -74,10 +74,33 @@ contract Deploy is Script {
         }
     }
 
+    function _loadDeployerKey(bool isMainnet) internal view returns (uint256 pk) {
+        if (isMainnet) {
+            pk = vm.envOr("MAINNET_DEPLOYER_PK", uint256(0));
+        } else {
+            pk = vm.envOr("DEPLOYER_PK", uint256(0));
+            if (pk == 0) pk = vm.envOr("PRIVATE_KEY", uint256(0));
+        }
+    }
+
     function run() external returns (YellowSlot yellowSlot, address registryAddr) {
         DeployConfig memory cfg = _loadConfig();
+        uint256 pk = _loadDeployerKey(cfg.isMainnet);
+        address expected = vm.envOr("EXPECTED_DEPLOYER", address(0));
 
-        vm.startBroadcast();
+        if (pk != 0) {
+            address deployer = vm.addr(pk);
+            console2.log("Deployer:", deployer);
+            if (expected != address(0)) {
+                require(deployer == expected, "Deploy: deployer key/address mismatch");
+            }
+            vm.startBroadcast(pk);
+        } else {
+            if (expected != address(0)) {
+                require(msg.sender == expected, "Deploy: deployer address mismatch");
+            }
+            vm.startBroadcast();
+        }
 
         if (cfg.registryAddr == address(0)) {
             // Only reachable on chain 97; never deploy mock on mainnet

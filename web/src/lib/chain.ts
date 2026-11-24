@@ -1,7 +1,7 @@
 import { getAddress, isAddress, padHex, parseAbiItem, type Address, type Hex } from "viem";
 import { YELLOW_SLOT_ABI } from "./abi/yellowSlot";
 import { AGENT_REGISTRY_ABI } from "./abi/agentRegistry";
-import { ACTIVE_CHAIN, ZERO_ADDRESS } from "./config";
+import { ACTIVE_CHAIN, isUnsafeAmountWei, ZERO_ADDRESS } from "./config";
 import { getLogsChunked, getPublicClient, mapWithConcurrency } from "./client";
 import { normalizeHandle, raffleStampLabel, slotStampLabel } from "./format";
 
@@ -107,13 +107,15 @@ export function getRaffleAvailability(
 }
 
 export function getSlotAvailability(
-  s: Pick<SlotDropSummary, "closed" | "claimedCount" | "maxSlots" | "endTime" | "tokenAllowed">,
+  s: Pick<SlotDropSummary, "closed" | "claimedCount" | "maxSlots" | "endTime" | "tokenAllowed" | "price">,
   nowSec: number,
   paused = false
 ): DropAvailability {
+  const unsupportedPrice = isUnsafeAmountWei(s.price);
   const stamp = slotStampLabel(s.closed, s.claimedCount, s.maxSlots, s.endTime, nowSec, {
     paused,
     tokenAllowed: s.tokenAllowed,
+    unsupportedPrice,
   });
 
   if (s.claimedCount >= s.maxSlots) {
@@ -130,6 +132,9 @@ export function getSlotAvailability(
   }
   if (!s.tokenAllowed) {
     return { isOpen: false, reason: "Payment currency unavailable", stamp };
+  }
+  if (unsupportedPrice) {
+    return { isOpen: false, reason: "Price exceeds supported limit", stamp };
   }
   return { isOpen: true, reason: null, stamp };
 }
@@ -468,10 +473,61 @@ export async function fetchAllDrops(): Promise<AllDropsResult> {
   };
 }
 
+const FALLBACK_RECENT_LOG_BLOCKS = 20_000n;
+
+function recentLogFromBlock(toBlock: bigint): bigint {
+  const floor = toBlock > FALLBACK_RECENT_LOG_BLOCKS ? toBlock - FALLBACK_RECENT_LOG_BLOCKS : 0n;
+  return floor > ACTIVE_CHAIN.deployBlock ? floor : ACTIVE_CHAIN.deployBlock;
+}
+
+interface ApiRaffleDropLogsPayload {
+  chainId: number;
+  contract: Address;
+  kind: "raffle";
+  blockNumber?: string;
+  indexedTo?: string;
+  headBlock?: string;
+  complete: boolean;
+  entered: Array<{
+    agent: Address;
+    labelhash: Hex;
+    txHash: Hex;
+    blockNumber: string;
+    logIndex: number;
+  }>;
+  commitTxHash: Hex | null;
+  drawTxHash: Hex | null;
+  prizeCredited: boolean;
+  voidTxHash?: Hex | null;
+  refundTxHash?: Hex | null;
+}
+
+interface ApiSlotDropLogsPayload {
+  chainId: number;
+  contract: Address;
+  kind: "slot";
+  blockNumber?: string;
+  indexedTo?: string;
+  headBlock?: string;
+  complete: boolean;
+  claims: Array<{
+    slotNumber: number;
+    agent: Address;
+    labelhash: Hex;
+    payToken: Address;
+    amount: string;
+    receiptId: Hex;
+    txHash: Hex;
+    blockNumber: string;
+    logIndex: number;
+  }>;
+}
+
 export async function fetchRaffleDetail(
   id: bigint,
   entrantOffset = 0,
-  entrantLimit = 50
+  entrantLimit = 50,
+  bustCache = false
 ): Promise<RaffleDetail | null> {
   const client = getPublicClient();
   const addr = ACTIVE_CHAIN.yellowSlotAddress;
@@ -574,70 +630,138 @@ export async function fetchRaffleDetail(
     return { index: idx, agent, labelhash };
   });
 
-  // Fetch event logs with bounded concurrency across streams
+  // H-02: Read drop logs from the Worker's D1-backed /api/drop-logs endpoint instead of
+  // scanning from deployBlock in the browser. On failure, fall back to only the most recent
+  // ~20,000 blocks and mark logsError = true so the UI knows history may be incomplete.
   let logsError = false;
-  const toBlock = block.number;
-  const [enterLogs, commitLogs] = await Promise.all([
-    getLogsChunked({
-      client,
-      address: addr,
-      event: EV_RAFFLE_ENTERED,
-      args: { id },
-      toBlock,
-      concurrency: 2,
-    }).catch(() => {
-      logsError = true;
-      return [];
-    }),
-    getLogsChunked({
-      client,
-      address: addr,
-      event: EV_DRAW_COMMITTED,
-      args: { id },
-      toBlock,
-      concurrency: 2,
-    }).catch(() => {
-      logsError = true;
-      return [];
-    }),
-  ]);
+  let enterItems: Array<{
+    agent: Address;
+    labelhash: Hex;
+    txHash: Hex;
+    blockNumber: bigint;
+    logIndex: number;
+  }> = [];
+  let commitTxHash: Hex | undefined;
+  let drawTxHash: Hex | undefined;
+  let prizeCredited = false;
 
-  const [drawnLogs, prizeCreditedLogs] = await Promise.all([
-    Number(r.state) === 3
-      ? getLogsChunked({
-          client,
-          address: addr,
-          event: EV_RAFFLE_DRAWN,
-          args: { id },
-          toBlock,
-          concurrency: 2,
-        }).catch(() => {
-          logsError = true;
-          return [];
-        })
-      : Promise.resolve([]),
-    Number(r.state) === 3
-      ? getLogsChunked({
-          client,
-          address: addr,
-          event: EV_PRIZE_CREDITED,
-          args: { id },
-          toBlock,
-          concurrency: 2,
-        }).catch(() => {
-          logsError = true;
-          return [];
-        })
-      : Promise.resolve([]),
-  ]);
+  let usedWorkerLogs = false;
+  const stateNum = Number(r.state);
+  try {
+    const qs = bustCache
+      ? `kind=raffle&id=${id.toString()}&_=${Date.now()}`
+      : `kind=raffle&id=${id.toString()}`;
+    const res = await fetch(`/api/drop-logs?${qs}`, {
+      cache: bustCache ? "no-store" : "default",
+    });
+    if (res.ok) {
+      const payload = (await res.json()) as ApiRaffleDropLogsPayload;
+      if (
+        payload &&
+        payload.kind === "raffle" &&
+        payload.chainId === ACTIVE_CHAIN.chainId &&
+        typeof payload.contract === "string" &&
+        payload.contract.toLowerCase() === addr.toLowerCase() &&
+        Array.isArray(payload.entered)
+      ) {
+        usedWorkerLogs = true;
+        enterItems = payload.entered.map((e) => ({
+          agent: e.agent,
+          labelhash: e.labelhash,
+          txHash: e.txHash,
+          blockNumber: BigInt(e.blockNumber || "0"),
+          logIndex: Number(e.logIndex ?? 0),
+        }));
+        commitTxHash = payload.commitTxHash ?? undefined;
+        drawTxHash = payload.drawTxHash ?? undefined;
+        prizeCredited = Boolean(payload.prizeCredited);
+
+        const coverageRaw = payload.indexedTo ?? payload.headBlock ?? payload.blockNumber ?? "0";
+        const coverageBlock = BigInt(coverageRaw || "0");
+        const hasCoverage = Boolean(payload.complete) && coverageBlock >= pinnedBlock;
+        const drawConsistent = stateNum !== 3 || Boolean(drawTxHash);
+        const voidConsistent = stateNum !== 4 || Boolean(payload.voidTxHash);
+        const refundConsistent = stateNum !== 5 || Boolean(payload.refundTxHash);
+        const entrantsConsistent = totalEntrants === 0 || enterItems.length >= totalEntrants;
+        logsError = !(
+          hasCoverage &&
+          drawConsistent &&
+          voidConsistent &&
+          refundConsistent &&
+          entrantsConsistent
+        );
+      }
+    }
+  } catch {
+    // Fall through to bounded recent-block fallback below
+  }
+
+  if (!usedWorkerLogs) {
+    logsError = true;
+    const toBlock = block.number;
+    const fromBlock = recentLogFromBlock(toBlock);
+    const [enterLogs, commitLogs, drawnLogs, prizeCreditedLogs] = await Promise.all([
+      getLogsChunked({
+        client,
+        address: addr,
+        event: EV_RAFFLE_ENTERED,
+        args: { id },
+        fromBlock,
+        toBlock,
+        concurrency: 2,
+      }).catch(() => []),
+      getLogsChunked({
+        client,
+        address: addr,
+        event: EV_DRAW_COMMITTED,
+        args: { id },
+        fromBlock,
+        toBlock,
+        concurrency: 2,
+      }).catch(() => []),
+      Number(r.state) === 3
+        ? getLogsChunked({
+            client,
+            address: addr,
+            event: EV_RAFFLE_DRAWN,
+            args: { id },
+            fromBlock,
+            toBlock,
+            concurrency: 2,
+          }).catch(() => [])
+        : Promise.resolve([]),
+      Number(r.state) === 3
+        ? getLogsChunked({
+            client,
+            address: addr,
+            event: EV_PRIZE_CREDITED,
+            args: { id },
+            fromBlock,
+            toBlock,
+            concurrency: 2,
+          }).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    enterItems = enterLogs.map((log) => ({
+      agent: log.args.agent as Address,
+      labelhash: log.args.labelhash as Hex,
+      txHash: log.transactionHash as Hex,
+      blockNumber: log.blockNumber ?? 0n,
+      logIndex: log.logIndex ?? 0,
+    }));
+    commitTxHash = commitLogs[commitLogs.length - 1]?.transactionHash ?? undefined;
+    drawTxHash = drawnLogs[drawnLogs.length - 1]?.transactionHash ?? undefined;
+    prizeCredited = prizeCreditedLogs.length > 0;
+  }
 
   const logByLabel = new Map<string, { txHash: Hex; blockNumber: bigint }>();
-  for (const log of enterLogs) {
-    const lh = (log.args.labelhash as string | undefined)?.toLowerCase();
-    if (lh && log.transactionHash) {
+  for (const log of enterItems) {
+    const lh = log.labelhash?.toLowerCase();
+    if (lh && log.txHash) {
       logByLabel.set(lh, {
-        txHash: log.transactionHash,
-        blockNumber: log.blockNumber ?? 0n,
+        txHash: log.txHash,
+        blockNumber: log.blockNumber,
       });
     }
   }
@@ -684,15 +808,13 @@ export async function fetchRaffleDetail(
   }
 
   const entrantIndexByAgent: Record<string, { handle: string; entryNumber: number }> = {};
-  if (!logsError && enterLogs.length === totalEntrants && totalEntrants > 0) {
-    const orderedLogs = [...enterLogs].sort((a, b) => {
-      const ab = a.blockNumber ?? 0n;
-      const bb = b.blockNumber ?? 0n;
-      if (ab !== bb) return ab < bb ? -1 : 1;
-      return (a.logIndex ?? 0) - (b.logIndex ?? 0);
+  if (!logsError && enterItems.length === totalEntrants && totalEntrants > 0) {
+    const orderedLogs = [...enterItems].sort((a, b) => {
+      if (a.blockNumber !== b.blockNumber) return a.blockNumber < b.blockNumber ? -1 : 1;
+      return a.logIndex - b.logIndex;
     });
     orderedLogs.forEach((log, idx) => {
-      const agentAddr = (log.args.agent as string | undefined)?.toLowerCase();
+      const agentAddr = log.agent?.toLowerCase();
       if (agentAddr) {
         entrantIndexByAgent[agentAddr] = {
           handle: "",
@@ -753,35 +875,39 @@ export async function fetchRaffleDetail(
     prizeDelivery:
       Number(r.state) !== 3
         ? "unknown"
-        : logsError
+        : !drawTxHash || logsError
         ? "unknown"
-        : prizeCreditedLogs.length > 0
+        : prizeCredited
         ? "credited"
         : "paid",
-    commitTxHash: commitLogs[commitLogs.length - 1]?.transactionHash ?? undefined,
-    drawTxHash: drawnLogs[drawnLogs.length - 1]?.transactionHash ?? undefined,
+    commitTxHash,
+    drawTxHash,
     paused: Boolean(paused),
     blockNumber: block.number,
     blockTimestamp: Number(block.timestamp),
   };
 }
 
-export async function fetchSlotDetail(id: bigint): Promise<SlotDetail | null> {
+export async function fetchSlotDetail(id: bigint, bustCache = false): Promise<SlotDetail | null> {
   const client = getPublicClient();
   const addr = ACTIVE_CHAIN.yellowSlotAddress;
 
-  const [block, s, paused] = await Promise.all([
-    client.getBlock({ blockTag: "latest" }),
+  const block = await client.getBlock({ blockTag: "latest" });
+  const pinnedBlock = block.number;
+
+  const [s, paused] = await Promise.all([
     client.readContract({
       address: addr,
       abi: YELLOW_SLOT_ABI,
       functionName: "getSlotDrop",
       args: [id],
+      blockNumber: pinnedBlock,
     }),
     client.readContract({
       address: addr,
       abi: YELLOW_SLOT_ABI,
       functionName: "paused",
+      blockNumber: pinnedBlock,
     }),
   ]);
 
@@ -796,6 +922,7 @@ export async function fetchSlotDetail(id: bigint): Promise<SlotDetail | null> {
           abi: YELLOW_SLOT_ABI,
           functionName: "allowedTokens",
           args: [s.payToken],
+          blockNumber: pinnedBlock,
         })
       );
     } catch {
@@ -804,37 +931,90 @@ export async function fetchSlotDetail(id: bigint): Promise<SlotDetail | null> {
   }
 
   let claimsError = false;
-  const claimLogs = await getLogsChunked({
-    client,
-    address: addr,
-    event: EV_SLOT_CLAIMED,
-    args: { id },
-    toBlock: block.number,
-    concurrency: 3,
-  }).catch(() => {
+  let rawClaims: Array<{
+    slotNumber: number;
+    agent: Address;
+    labelhash: Hex;
+    payToken: Address;
+    amount: bigint;
+    receiptId: Hex;
+    txHash: Hex;
+    blockNumber: bigint;
+  }> = [];
+
+  let usedWorkerLogs = false;
+  try {
+    const qs = bustCache
+      ? `kind=slot&id=${id.toString()}&_=${Date.now()}`
+      : `kind=slot&id=${id.toString()}`;
+    const res = await fetch(`/api/drop-logs?${qs}`, {
+      cache: bustCache ? "no-store" : "default",
+    });
+    if (res.ok) {
+      const payload = (await res.json()) as ApiSlotDropLogsPayload;
+      if (
+        payload &&
+        payload.kind === "slot" &&
+        payload.chainId === ACTIVE_CHAIN.chainId &&
+        typeof payload.contract === "string" &&
+        payload.contract.toLowerCase() === addr.toLowerCase() &&
+        Array.isArray(payload.claims)
+      ) {
+        usedWorkerLogs = true;
+        rawClaims = payload.claims.map((c) => ({
+          slotNumber: Number(c.slotNumber ?? 0),
+          agent: c.agent,
+          labelhash: c.labelhash,
+          payToken: c.payToken,
+          amount: BigInt(c.amount || "0"),
+          receiptId: c.receiptId,
+          txHash: c.txHash,
+          blockNumber: BigInt(c.blockNumber || "0"),
+        }));
+        const coverageRaw = payload.indexedTo ?? payload.headBlock ?? payload.blockNumber ?? "0";
+        const coverageBlock = BigInt(coverageRaw || "0");
+        const hasCoverage = Boolean(payload.complete) && coverageBlock >= pinnedBlock;
+        const claimsCountMatches = rawClaims.length === Number(s.claimedCount);
+        claimsError = !(hasCoverage && claimsCountMatches);
+      }
+    }
+  } catch {
+    // Fall through to bounded recent-block fallback below
+  }
+
+  if (!usedWorkerLogs) {
     claimsError = true;
-    return [];
-  });
+    const fromBlock = recentLogFromBlock(block.number);
+    const claimLogs = await getLogsChunked({
+      client,
+      address: addr,
+      event: EV_SLOT_CLAIMED,
+      args: { id },
+      fromBlock,
+      toBlock: block.number,
+      concurrency: 2,
+    }).catch(() => []);
+    rawClaims = claimLogs.map((log) => ({
+      slotNumber: Number(log.args.slotNumber ?? 0),
+      agent: log.args.agent as Address,
+      labelhash: log.args.labelhash as Hex,
+      payToken: log.args.payToken as Address,
+      amount: (log.args.amount as bigint) ?? 0n,
+      receiptId: log.args.receiptId as Hex,
+      txHash: log.transactionHash as Hex,
+      blockNumber: log.blockNumber ?? 0n,
+    }));
+  }
 
   const claimantHandles = await resolveHandlesByAddress(
-    claimLogs.map((l) => l.args.agent as Address).filter(Boolean)
+    rawClaims.map((l) => l.agent).filter(Boolean)
   );
 
-  const claims: SlotClaimRecord[] = claimLogs
-    .map((log) => {
-      const agent = log.args.agent as Address;
-      return {
-        slotNumber: Number(log.args.slotNumber ?? 0),
-        agent,
-        labelhash: log.args.labelhash as Hex,
-        handle: claimantHandles.get(agent.toLowerCase()) ?? "",
-        payToken: log.args.payToken as Address,
-        amount: (log.args.amount as bigint) ?? 0n,
-        receiptId: log.args.receiptId as Hex,
-        txHash: log.transactionHash as Hex,
-        blockNumber: log.blockNumber ?? 0n,
-      };
-    })
+  const claims: SlotClaimRecord[] = rawClaims
+    .map((c) => ({
+      ...c,
+      handle: claimantHandles.get(c.agent.toLowerCase()) ?? "",
+    }))
     .sort((a, b) => a.slotNumber - b.slotNumber);
 
   let creatorHandle = "";
@@ -1071,6 +1251,32 @@ export async function fetchNativeCredits(account: Address): Promise<bigint> {
   });
 }
 
+export interface TokenCreditBalance {
+  token: Address;
+  amount: bigint;
+}
+
+export async function fetchUserCredits(account: Address): Promise<TokenCreditBalance[]> {
+  const client = getPublicClient();
+  const tokens: Address[] = [ZERO_ADDRESS];
+  if (ACTIVE_CHAIN.usdtAddress) {
+    tokens.push(ACTIVE_CHAIN.usdtAddress);
+  }
+  const amounts = await Promise.all(
+    tokens.map((token) =>
+      client.readContract({
+        address: ACTIVE_CHAIN.yellowSlotAddress,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "credits",
+        args: [account, token],
+      })
+    )
+  );
+  return tokens
+    .map((token, i) => ({ token, amount: amounts[i] ?? 0n }))
+    .filter((entry) => entry.amount > 0n);
+}
+
 async function resolveHandlesByAddress(
   addresses: Address[]
 ): Promise<Map<string, string>> {
@@ -1101,6 +1307,8 @@ interface ApiDropsPayload {
   paused: boolean;
   blockNumber: string;
   blockTimestamp: number;
+  nextCursor?: string | null;
+  truncated?: boolean;
   drops: Array<
     | {
         kind: "raffle";
@@ -1146,7 +1354,40 @@ const STATE_NAME_TO_NUM: Record<string, number> = {
   Refunded: 5,
 };
 
-let apiDropsMemo: { expiresAt: number; data: AllDropsResult } | null = null;
+export type DropsStatusFilter = "open" | "notended" | "ended" | "all";
+
+export interface DropsFastResult extends AllDropsResult {
+  truncated: boolean;
+  nextCursor: string | null;
+}
+
+const apiDropsMemoByStatus = new Map<string, { expiresAt: number; data: DropsFastResult }>();
+
+function filterDropsByStatus(direct: AllDropsResult, status: DropsStatusFilter): AllDropsResult {
+  if (status === "all") return direct;
+  const nowSec = direct.blockTimestamp;
+  const paused = direct.paused;
+
+  const raffles = direct.raffles.filter((r) => {
+    const isEnded = r.state !== 1 || nowSec >= r.endTime || r.entrants >= r.maxEntrants;
+    if (status === "ended") return isEnded;
+    if (status === "notended") return !isEnded;
+    return !isEnded && !paused;
+  });
+
+  const slots = direct.slots.filter((s) => {
+    const isEnded = s.closed || s.claimedCount >= s.maxSlots || nowSec >= s.endTime;
+    if (status === "ended") return isEnded;
+    if (status === "notended") return !isEnded;
+    return !isEnded && !paused && s.tokenAllowed && !isUnsafeAmountWei(s.price);
+  });
+
+  return {
+    ...direct,
+    raffles,
+    slots,
+  };
+}
 
 function mapApiDropsPayload(payload: ApiDropsPayload): AllDropsResult {
   const raffles: RaffleSummary[] = [];
@@ -1205,37 +1446,113 @@ function mapApiDropsPayload(payload: ApiDropsPayload): AllDropsResult {
 }
 
 /**
- * Fetches drops from the edge-cached Worker API first for fast paint,
- * falling back to direct RPC if unavailable.
+ * Fetches drops for a specific status filter ("open" | "notended" | "ended" | "all") from /api/drops,
+ * following nextCursor up to maxPages (default 5) and returning nextCursor so callers can paginate further.
  */
-export async function fetchAllDropsFast(bypassMemo = false): Promise<AllDropsResult> {
-  if (!bypassMemo && apiDropsMemo && apiDropsMemo.expiresAt > Date.now()) {
-    return apiDropsMemo.data;
+export async function fetchDropsFast(
+  status: DropsStatusFilter = "all",
+  opts: { bypassMemo?: boolean; maxPages?: number; limit?: number; cursor?: string | null } = {}
+): Promise<DropsFastResult> {
+  const bypassMemo = Boolean(opts.bypassMemo);
+  const maxPages = Math.max(1, Math.min(10, opts.maxPages ?? 5));
+  const limit = Math.max(1, Math.min(200, opts.limit ?? 100));
+  const startCursor = opts.cursor ?? null;
+  const memoKey = `${status}:${limit}:${maxPages}:${startCursor ?? ""}`;
+
+  const memo = apiDropsMemoByStatus.get(memoKey);
+  if (!bypassMemo && memo && memo.expiresAt > Date.now()) {
+    return memo.data;
   }
+
   try {
-    const res = await fetch("/api/drops?status=all", { cache: "default" });
-    if (res.ok) {
+    const raffleById = new Map<string, RaffleSummary>();
+    const slotById = new Map<string, SlotDropSummary>();
+    let paused = false;
+    let blockNumber = 0n;
+    let blockTimestamp = 0;
+    let cursor: string | null = startCursor;
+    let nextCursor: string | null = null;
+    let truncated = false;
+    let loadedAny = false;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      const qs = new URLSearchParams({ status, limit: String(limit) });
+      if (cursor) qs.set("cursor", cursor);
+      const res = await fetch(`/api/drops?${qs.toString()}`, { cache: "default" });
+      if (!res.ok) {
+        if (!loadedAny) throw new Error(`HTTP ${res.status}`);
+        truncated = Boolean(cursor);
+        nextCursor = cursor;
+        break;
+      }
       const payload = (await res.json()) as ApiDropsPayload;
       if (
-        payload &&
-        payload.chainId === ACTIVE_CHAIN.chainId &&
-        typeof payload.contract === "string" &&
-        payload.contract.toLowerCase() === ACTIVE_CHAIN.yellowSlotAddress.toLowerCase() &&
-        Array.isArray(payload.drops)
+        !payload ||
+        payload.chainId !== ACTIVE_CHAIN.chainId ||
+        typeof payload.contract !== "string" ||
+        payload.contract.toLowerCase() !== ACTIVE_CHAIN.yellowSlotAddress.toLowerCase() ||
+        !Array.isArray(payload.drops)
       ) {
-        const mapped = mapApiDropsPayload(payload);
-        apiDropsMemo = { expiresAt: Date.now() + 15_000, data: mapped };
-        return mapped;
+        if (!loadedAny) throw new Error("Invalid /api/drops payload");
+        truncated = Boolean(cursor);
+        nextCursor = cursor;
+        break;
       }
+
+      const mapped = mapApiDropsPayload(payload);
+      if (!loadedAny) {
+        paused = mapped.paused;
+        blockNumber = mapped.blockNumber;
+        blockTimestamp = mapped.blockTimestamp;
+        loadedAny = true;
+      }
+      for (const r of mapped.raffles) {
+        if (!raffleById.has(r.id.toString())) raffleById.set(r.id.toString(), r);
+      }
+      for (const s of mapped.slots) {
+        if (!slotById.has(s.id.toString())) slotById.set(s.id.toString(), s);
+      }
+
+      const pageNextCursor =
+        typeof payload.nextCursor === "string" && payload.nextCursor ? payload.nextCursor : null;
+      truncated = Boolean(payload.truncated && pageNextCursor);
+      nextCursor = truncated ? pageNextCursor : null;
+      if (!truncated || !pageNextCursor) break;
+      cursor = pageNextCursor;
+    }
+
+    if (loadedAny) {
+      const data: DropsFastResult = {
+        raffles: Array.from(raffleById.values()).sort((a, b) => (b.id > a.id ? 1 : b.id < a.id ? -1 : 0)),
+        slots: Array.from(slotById.values()).sort((a, b) => (b.id > a.id ? 1 : b.id < a.id ? -1 : 0)),
+        paused,
+        blockNumber,
+        blockTimestamp,
+        failedCount: 0,
+        truncated,
+        nextCursor,
+      };
+      apiDropsMemoByStatus.set(memoKey, { expiresAt: Date.now() + 15_000, data });
+      return data;
     }
   } catch {
     // Fallback to direct RPC below
   }
-  const direct = await fetchAllDrops();
+
+  const direct = filterDropsByStatus(await fetchAllDrops(), status);
+  const data: DropsFastResult = { ...direct, truncated: false, nextCursor: null };
   if (direct.failedCount === 0) {
-    apiDropsMemo = { expiresAt: Date.now() + 15_000, data: direct };
+    apiDropsMemoByStatus.set(memoKey, { expiresAt: Date.now() + 15_000, data });
   }
-  return direct;
+  return data;
+}
+
+/**
+ * Fetches drops from the edge-cached Worker API first for fast paint,
+ * falling back to direct RPC if unavailable.
+ */
+export async function fetchAllDropsFast(bypassMemo = false): Promise<AllDropsResult> {
+  return fetchDropsFast("all", { bypassMemo, maxPages: 5 });
 }
 
 export async function fetchCachedRafflePreview(

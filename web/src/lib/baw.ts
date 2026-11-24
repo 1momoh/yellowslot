@@ -320,6 +320,45 @@ export function buildCreateSlotDropBaw(input: {
   };
 }
 
+export function buildWithdrawBaw(
+  token: Address,
+  fromAddress?: string,
+  chain: ChainConfig = ACTIVE_CHAIN
+): BawCommandBundle {
+  const from = sanitizeFromAddress(fromAddress);
+  const bawSupported = isBawLive(chain);
+  const calldata = encodeFunctionData({
+    abi: YELLOW_SLOT_ABI,
+    functionName: "withdraw",
+    args: [token],
+  });
+  const valueWei = "0";
+  const executeCmd = `baw contract-call execute --requestId <REQUEST_ID> --json`;
+  const bawTo = bawSupported ? chain.yellowSlotAddress : "<YELLOWSLOT_MAINNET>";
+  const illustrativePreviewCmd = `baw contract-call preview --binanceChainId ${chain.bawChainId} --from ${from} --to ${bawTo} --value ${valueWei} --inputData ${calldata} --json`;
+
+  const agentPrompt = bawSupported
+    ? `On BSC mainnet chain ${chain.bawChainId}, call withdraw(address token = ${token}) on ${chain.yellowSlotAddress} with value 0 from my Agent ID wallet ${from}. First run baw contract-call preview, show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+    : `Withdraw credited balance on BNB Smart Chain Testnet (chain ${chain.chainId}): call withdraw(address token = ${token}) on ${chain.yellowSlotAddress} with value 0 from my wallet ${from}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
+
+  return {
+    bawSupported,
+    calldata,
+    valueWei,
+    previewCmd: bawSupported ? illustrativePreviewCmd : null,
+    executeCmd: bawSupported ? executeCmd : null,
+    illustrativePreviewCmd,
+    illustrativeExecuteCmd: executeCmd,
+    agentPrompt,
+    rawTx: {
+      chainId: chain.chainId,
+      to: chain.yellowSlotAddress,
+      data: calldata,
+      value: valueWei,
+    },
+  };
+}
+
 export const BAW_ERROR_HELP = [
   {
     code: "351801 / 351802",

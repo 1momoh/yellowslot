@@ -29,6 +29,7 @@ import { SlotTicketCard } from "@/components/TicketCard";
 import { TermsBadge } from "@/components/TermsBadge";
 import { CommandPanel } from "@/components/CommandPanel";
 import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
+import { WithdrawBalancePanel } from "@/components/WithdrawBalancePanel";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
 import { ErrorNotice } from "@/components/ErrorNotice";
 
@@ -81,7 +82,7 @@ function SlotDetailInner() {
   }, [slotIdKey]);
 
   const load = useCallback(
-    async (silent = false) => {
+    async (silent = false, bustCache = false) => {
       const reqId = ++reqIdRef.current;
       if (!slotId) {
         inFlightRef.current = false;
@@ -101,7 +102,7 @@ function SlotDetailInner() {
         });
       }
       try {
-        const data = await fetchSlotDetail(slotId);
+        const data = await fetchSlotDetail(slotId, bustCache);
         if (reqId !== reqIdRef.current) return;
         setSlot(data);
         setSnapshotLocalMs(Date.now());
@@ -122,22 +123,32 @@ function SlotDetailInner() {
     [slotId]
   );
 
+  // Terminal slot states: closed by creator, sold out, or past endTime.
+  // Keep polling with cache-busting until claim logs cover the on-chain snapshot and match claimedCount.
+  const isTerminalSlot =
+    slot !== null &&
+    (slot.closed || slot.claimedCount >= slot.maxSlots || slot.blockTimestamp >= slot.endTime);
+  const isTerminalAndComplete = isTerminalSlot && !slot.claimsError;
+
   useEffect(() => {
-    load(false);
+    load(false, false);
+  }, [load]);
+
+  useEffect(() => {
+    if (isTerminalAndComplete) return;
+    const needsFreshLogs = isTerminalSlot && Boolean(slot?.claimsError);
     const refreshIfIdle = () => {
       if (!inFlightRef.current) {
-        void load(true);
+        void load(true, needsFreshLogs);
       }
     };
     const intervalId = window.setInterval(refreshIfIdle, 20_000);
     window.addEventListener("focus", refreshIfIdle);
     return () => {
-      reqIdRef.current += 1;
-      inFlightRef.current = false;
       window.clearInterval(intervalId);
       window.removeEventListener("focus", refreshIfIdle);
     };
-  }, [load]);
+  }, [load, isTerminalSlot, slot?.claimsError, isTerminalAndComplete]);
 
   const expectedTerms: ExpectedTermsFields | undefined = useMemo(() => {
     if (!activeSummary) return undefined;
@@ -286,7 +297,13 @@ function SlotDetailInner() {
         wallet={wallet}
         onWalletChange={setWallet}
         findEntryNumber={findEntryNumber}
-        onSuccessRefresh={() => load(true)}
+        onSuccessRefresh={() => load(true, true)}
+      />
+
+      <WithdrawBalancePanel
+        wallet={wallet}
+        refreshKey={snapshotLocalMs ?? 0}
+        onWithdrawn={() => load(true, true)}
       />
 
       {/* Everything else collapsed in <details> */}
@@ -353,9 +370,9 @@ function SlotDetailInner() {
               <p className="muted" style={{ margin: 0, fontSize: 14 }}>
                 Loading claims…
               </p>
-            ) : slot.claimsError ? (
+            ) : slot.claimsError && slot.claims.length === 0 ? (
               <div className="notice notice-error">
-                Couldn&apos;t load claims right now.{" "}
+                Claim history may be incomplete right now.{" "}
                 <button type="button" className="text-btn-link" onClick={() => load(false)}>
                   Try again
                 </button>
@@ -365,7 +382,13 @@ function SlotDetailInner() {
                 No spots claimed yet.
               </p>
             ) : (
-              <ul className="data-list">
+              <>
+                {slot.claimsError && (
+                  <div className="notice" style={{ marginBottom: 10 }}>
+                    Claim history may be incomplete (showing recent blocks only).
+                  </div>
+                )}
+                <ul className="data-list">
                 {slot.claims.map((c) => (
                   <li key={c.receiptId} className="data-row" style={{ fontSize: 14 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
@@ -390,6 +413,7 @@ function SlotDetailInner() {
                   </li>
                 ))}
               </ul>
+              </>
             )}
           </div>
         </details>

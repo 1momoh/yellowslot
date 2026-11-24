@@ -23,12 +23,27 @@
       "id": "eeae482a06674ca5b5792a5bb8488261"
     }
   ],
+  "d1_databases": [
+    {
+      "binding": "LOGDB",
+      "database_name": "yellowslot-logs",
+      "database_id": "dc392613-f994-4447-9636-3c6da9adc0b0"
+    }
+  ],
   "ratelimits": [
     {
       "name": "TERMS_RL",
       "namespace_id": "1001",
       "simple": {
-        "limit": 10,
+        "limit": 3,
+        "period": 60
+      }
+    },
+    {
+      "name": "TERMS_GLOBAL_RL",
+      "namespace_id": "1002",
+      "simple": {
+        "limit": 20,
         "period": 60
       }
     }
