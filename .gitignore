@@ -16,23 +16,3 @@ web/tsconfig.tsbuildinfo
 .DS_Store
 ._*
 *.bundle
-# Private: audits, reviews, AI prompts and internal notes (kept in ~/yellowslot-private)
-docs/audits/
-*AUDIT*.md
-*audit*.md
-*REVIEW*.md
-*_prompt.txt
-/codex_*
-/gemini_*
-/opus_*
-/rules_audit_*
-/randomness_question.txt
-/RANDOMNESS_OPINION_*
-/FINAL_CHECK_*
-/RECHECK_*
-/AUDITFIX_NOTES.md
-/COMPLIANCE_NOTES.md
-/PLAN.md
-/PLAN_*.md
-/HERMES_NOTES.md
-*.raw

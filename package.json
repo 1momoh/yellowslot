@@ -1,0 +1,10 @@
+{
+  "name": "yellowslot",
+  "private": true,
+  "description": "YellowSlot: raffles and spot drops gated by Binance Agent ID on BNB Chain",
+  "scripts": {
+    "verify": "bash scripts/verify.sh",
+    "verify:live": "node scripts/verify-live.mjs"
+  },
+  "license": "MIT"
+}
