@@ -27,7 +27,6 @@ The owner wallet can only pause new drops and allow or remove tokens. It cannot 
 - `contracts/`: Solidity + Foundry tests
 - `web/`: Next.js site and Cloudflare Worker API (`/api/drops`, `/api/proof/<id>`, `/skill.md`, `/llms.txt`)
 - `ops/keeper/`: keeper script and systemd units
-- `docs/audits/`: audit reports
 
 ```bash
 cd contracts && forge test
