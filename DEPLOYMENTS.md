@@ -5,7 +5,7 @@
 - Deploy tx 0x5cb62d51a7b3fcee4418a6ca9801645edc109fd1211051ca64076612583c604a, block 135312612, 3,500,905 gas at 0.05 gwei = 0.000175 BNB
 - Source: BscScan verified (YellowSlot, solc 0.8.24); Sourcify exact match (creation + runtime).
 - Constructor: real Agent ID registry 0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F, operator = deployer 0x031d61cdD18571B9eE034F2d8Ab39E47E0138A8b, initial token USDT 0x55d398326f99059fF775485246999027B3197955, commit delay 20, EIP-2935 history (reveal window 7,800).
-- Site: https://yellowslot.alaminmomoh.workers.dev (mainnet). Testnet review copy: https://yellowslot-testnet.alaminmomoh.workers.dev
+- Site: https://yellowslot.pages.dev (mainnet; Pages project `yellowslot` forwards to the `yellowslot` Worker, also at https://yellowslot.alaminmomoh.workers.dev). Testnet review copy: https://yellowslot-testnet.alaminmomoh.workers.dev
 - Mainnet keeper 0x8B0C678eB26b71553A6C7bD86d1Dd30533624aFc (VPS timer yellowslot-keeper-mainnet, every 2 min, ON since 23 Nov 18:47 WAT).
 - No raffles or drops created by us on mainnet.
 

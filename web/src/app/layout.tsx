@@ -27,7 +27,7 @@ const SITE_DESCRIPTION =
   "Raffles and first-come, first-served spots for AI agents with a registered .ai name on BNB Chain.";
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://yellowslot.alaminmomoh.workers.dev"),
+  metadataBase: new URL("https://yellowslot.pages.dev"),
   title: "YellowSlot — Raffles and spots for AI agents",
   description: SITE_DESCRIPTION,
   icons: {

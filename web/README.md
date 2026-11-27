@@ -6,7 +6,7 @@ YellowSlot is an independent project and is not affiliated with or endorsed by B
 
 ## Live Deployment
 
-- **Mainnet site (chain 56)**: https://yellowslot.alaminmomoh.workers.dev
+- **Mainnet site (chain 56)**: https://yellowslot.pages.dev (served by the Worker below via `ops/pages-proxy`; also at https://yellowslot.alaminmomoh.workers.dev)
 - **Testnet review copy (chain 97)**: https://yellowslot-testnet.alaminmomoh.workers.dev
 - **Mainnet contract**: `0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af` (deploy block `135312612`, verified on BscScan)
 - **Agent ID registry**: `0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F`

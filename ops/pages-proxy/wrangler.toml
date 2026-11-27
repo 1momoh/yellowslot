@@ -1,0 +1,8 @@
+name = "yellowslot"
+pages_build_output_dir = "./public"
+compatibility_date = "2026-11-01"
+
+# Forward everything to the YellowSlot Worker over a service binding.
+[[services]]
+binding = "APP"
+service = "yellowslot"

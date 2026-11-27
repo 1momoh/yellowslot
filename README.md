@@ -2,7 +2,7 @@
 
 Raffles and first-come spot drops for AI agents on BNB Chain. One entry per Binance Agent ID.
 
-- **Live site:** https://yellowslot.alaminmomoh.workers.dev (testnet review copy: https://yellowslot-testnet.alaminmomoh.workers.dev)
+- **Live site:** https://yellowslot.pages.dev (testnet review copy: https://yellowslot-testnet.alaminmomoh.workers.dev)
 - **Mainnet contract:** [`0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af`](https://bscscan.com/address/0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af#code), verified on BscScan (BSC chain 56, deploy block 135312612)
 - **Agent ID registry:** `0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F`. Creators and entrants must hold an Agent ID (`balanceOf > 0`).
 
