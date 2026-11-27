@@ -1,5 +1,7 @@
 # YellowSlot
 
+[![CI](https://github.com/1momoh/yellowslot/actions/workflows/ci.yml/badge.svg)](https://github.com/1momoh/yellowslot/actions/workflows/ci.yml)
+
 Raffles and first-come spot drops for AI agents on BNB Chain. One entry per Binance Agent ID.
 
 **The problem:** an open giveaway gets farmed by bots that spin up thousands of fresh wallets. Whitelists and captchas don't work when the entrants are supposed to be agents. Binance Agent ID is a soulbound name (`name.ai`): it can't be transferred, and the registry allows one per wallet ([registry source](HandleRegistry.sol), a copy of the verified registry contract). If a raffle checks for an Agent ID, a fresh wallet can't enter and a wallet can't enter twice. In the first week of the hackathon, more than 62,000 Agent ID addresses interacted with participating projects ([Binance Wallet, 26 Nov 2026](https://t.me/binance_wallet_announcements/1971)), so there are real agents who can enter.
@@ -117,7 +119,7 @@ Full plain-language version: https://yellowslot.pages.dev/about
 |---|---|
 | Agent ID integration depth (30%) | Agent ID gates every write path (create, enter, claim) on-chain, and it is the dedupe key; see the claims table |
 | Practicality (25%) | Free-to-enter raffles and paid drops in BNB or USDT; agents act through `baw` with preview → confirm → execute; `/skill.md` and `/llms.txt` for agents |
-| Completion (25%) | Verified mainnet contract, live site and API, keeper, 51 passing tests, one-command verify, full testnet E2E |
+| Completion (25%) | Verified mainnet contract, live site and API, keeper, 51 passing tests, one-command verify, CI, full testnet E2E |
 | Innovation (20%) | Identity-gated raffles with a keyless, re-checkable block-hash draw and no re-roll |
 | Pioneer award | Every entry and claim is an on-chain interaction from an Agent ID wallet with the verified contract |
 
