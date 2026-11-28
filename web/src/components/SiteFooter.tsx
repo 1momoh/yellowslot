@@ -32,6 +32,7 @@ export function SiteFooter() {
               Contract on BscScan
             </a>
             <Link href="/about">Owner permissions</Link>
+            <Link href="/agent-id">Get Agent ID</Link>
             <a href="/skill.md" title="Agent guide, /llms.txt and /api/drops">
               For agents
             </a>

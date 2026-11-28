@@ -4,7 +4,7 @@
 
 - YellowSlot (v2): 0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B — https://bscscan.com/address/0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B#code
 - Deploy tx 0x771340dc69dae85d2c7389fcc8cec1165cc6fa7229c7da48fb0bc31dc94c54c0, block 136251037, 3,607,646 gas at 0.05 gwei
-- Verified: BscScan (see code tab) and Sourcify exact match (creation + runtime) — https://repo.sourcify.dev/56/0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B
+- Verified: BscScan code tab (YellowSlot, solc 0.8.24, optimizer 200, evm cancun, MIT license; verified via BscScan standard JSON input) and Sourcify exact match (creation + runtime) — https://repo.sourcify.dev/56/0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B
 - Registry 0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F, USDT allowlisted 0x55d398326f99059fF775485246999027B3197955, operator 0x031d61cdD18571B9eE034F2d8Ab39E47E0138A8b, commit delay 20, EIP-2935 history, reveal window 7800, MAX_WINNERS 100, CREATOR_DRAW_GRACE 7 days
 - Site: https://yellowslot.pages.dev points at this contract
 
@@ -22,9 +22,9 @@
 
 # YellowSlot deployments
 
-## BSC MAINNET (chain 56) — v2 raffle contract (TBD)
-- Multi-winner raffles (1–100 winners), no draw bounty, 7-day creator draw grace with public fallback, recommit on expired reveal (no voiding).
-- New mainnet address TBD at deploy.
+## BSC MAINNET (chain 56) — v2 raffle contract (current; see top of this file)
+- Multi-winner raffles (1–100 winners), no fee to draw, 7-day creator draw grace with public fallback, recommit on expired reveal (no voiding).
+- Live address: 0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B, BscScan and Sourcify verified.
 
 ## BSC MAINNET (chain 56), 23 Nov 2026 — previous immutable v1 contract (left untouched)
 - YellowSlot (v1): 0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af — https://bscscan.com/address/0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af#code

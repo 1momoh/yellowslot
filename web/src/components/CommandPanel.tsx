@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { isAddress, type Address } from "viem";
 import { ACTIVE_CHAIN, explorerTxUrl, isUnsafeAmountWei, ZERO_ADDRESS } from "@/lib/config";
@@ -959,7 +960,7 @@ function EligibilityReadout({
         <span className="text-error">Enter a wallet address starting with 0x.</span>
       )}
       {!checking && eligibility && eligibility.validAddress && !eligibility.hasAgentId && (
-        <span className="text-error">This wallet does not hold a Binance Agent ID.</span>
+        <span className="text-error">This wallet does not hold a Binance Agent ID. <Link href="/agent-id" className="inline-link">How to get one</Link>.</span>
       )}
       {!checking && eligibility && eligibility.hasAgentId && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

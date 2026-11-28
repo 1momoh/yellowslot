@@ -4,7 +4,7 @@ Node 22 (ESM) public-fallback keeper that watches YellowSlot raffles and trigger
 
 `draw > refundEmpty > closeAndCommit`
 
-During a raffle creator's 7-day exclusive draw grace (`publicDrawOpen(id) == false`), the keeper does nothing for non-empty raffles so the creator can draw on their own schedule. Once `endTime + 7 days` passes (`publicDrawOpen(id) == true`), the keeper steps in to commit/recommit and draw so entrants are never stuck. Empty ended raffles (`canRefundEmpty`) are refunded as soon as they close. There is no draw bounty and no `voidRaffle`.
+During a raffle creator's 7-day exclusive draw grace (`publicDrawOpen(id) == false`), the keeper does nothing for non-empty raffles so the creator can draw on their own schedule. Once `endTime + 7 days` passes (`publicDrawOpen(id) == true`), the keeper steps in to commit/recommit and draw so entrants are never stuck. Empty ended raffles (`canRefundEmpty`) are refunded as soon as they close. Drawing is unpaid (gas only), and there is no `voidRaffle`.
 
 ## Setup
 

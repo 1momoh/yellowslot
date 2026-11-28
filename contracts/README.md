@@ -24,7 +24,7 @@ Raffles are free to enter. Prizes are escrowed upfront and split evenly across 1
 
 - **Free entry & exact deadlines**:
   - **Entry / claim cutoff**: Entries (`enterRaffle`, free apart from gas) and slot claims (`claimSlot`) are accepted strictly while `block.timestamp < endTime` and spots remain (up to `MAX_ENTRANTS = 10,000` for raffles). Membership requires `registry.balanceOf(msg.sender) > 0`, deduplicated by `bytes32(uint256(uint160(msg.sender)))`.
-  - **No draw bounty**: Creators escrow only `prizeAmount` (exact `msg.value` for BNB, or `msg.value == 0` with exact `transferFrom` for allowlisted ERC-20).
+  - **No fee to draw**: Creators escrow only `prizeAmount` (exact `msg.value` for BNB, or `msg.value == 0` with exact `transferFrom` for allowlisted ERC-20).
   - **Creator grace (7 days) & public fallback**: Only the raffle creator can call `closeAndCommit` and `draw` until `endTime + 7 days` (`CREATOR_DRAW_GRACE`). After that (`publicDrawOpen(id) == true`), anyone can call them so entrants are never stuck.
   - **Commit & recommit (`closeAndCommit`)**: Callable once `block.timestamp >= endTime` **or** `entrantCount == MAX_ENTRANTS` (with `entrantCount > 0`), or if an existing commitment's reveal window has expired (`block.number > targetBlock + revealWindowBlocks`). Freezes the entrant set and sets `targetBlock = block.number + commitDelayBlocks` (default `20` blocks, ~9s on BSC). Recommit preserves all entrants and the escrowed prize.
   - **Draw & payout (`draw`)**: Callable once `block.number > targetBlock + 5` (from `targetBlock + 6`, finality guard) and `block.number <= targetBlock + revealWindowBlocks` (`7,800` blocks / ~58.5 min when EIP-2935 history contract has code at deploy time, else `250` blocks). Computes `seed = keccak256(abi.encode(h0, h1, h2, id, entrantCount, address(this), block.chainid, targetBlock))` and selects `k = min(winnerCount, entrantCount)` unique winners via sparse partial Fisher–Yates. Each winner receives `share = prizeAmount / winnerCount`, and `remainder = prizeAmount - share * k` returns to the creator (push with pull-credit fallback).
@@ -77,6 +77,9 @@ forge script script/Deploy.s.sol:Deploy \
 ```
 
 ## Verify on BscScan
+
+Current mainnet v2 (`0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B`) is already verified on BscScan (standard JSON input, solc 0.8.24, optimizer 200, evm cancun, MIT) and Sourcify (exact match). The commands below are for a future deploy.
+
 
 ```bash
 forge verify-contract \

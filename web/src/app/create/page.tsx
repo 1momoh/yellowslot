@@ -24,7 +24,6 @@ import {
   isSenderChecking,
   normalizeSenderAddress,
   pruneInactiveSenders,
-  resolveCommandSender,
   senderKey,
   settleSenderLookup,
   type CreatorEligibilityMap,
@@ -101,9 +100,6 @@ export default function CreatePage() {
   const [customDaysStr, setCustomDaysStr] = useState("2");
   const [customHoursStr, setCustomHoursStr] = useState("0");
 
-  // Optional agent wallet address for CLI command
-  const [agentWalletInput, setAgentWalletInput] = useState("");
-
   const [usdtDecimals, setUsdtDecimals] = useState<number | null>(null);
   const [usdtDecimalsLoading, setUsdtDecimalsLoading] = useState(false);
   const [usdtDecimalsError, setUsdtDecimalsError] = useState<string | null>(null);
@@ -149,10 +145,7 @@ export default function CreatePage() {
     () => normalizeSenderAddress(wallet?.account),
     [wallet?.account]
   );
-  const commandSender = useMemo(
-    () => resolveCommandSender(agentWalletInput, connectedSender),
-    [agentWalletInput, connectedSender]
-  );
+  const commandSender = connectedSender;
 
   const runSenderLookup = useCallback((address: Address, delayMs: number) => {
     const key = senderKey(address);
@@ -463,8 +456,6 @@ export default function CreatePage() {
     const snapAmountWei = snapKind === "raffle" ? parsedPrizeWei! : parsedSlotPriceWei!;
     const snapTokenAddr: Address =
       snapKind === "slot" && snapAmountWei === 0n ? ZERO_ADDRESS : selectedToken!;
-    const snapFromAddr = commandSender ?? undefined;
-
     setPublishing(true);
     setPublishError(null);
 
@@ -521,7 +512,7 @@ export default function CreatePage() {
               endTime: freshEndTime,
               winnerCount: snapCount,
               termsHash: published.termsHash,
-              fromAddress: snapFromAddr,
+              fromAddress: undefined,
               chain: ACTIVE_CHAIN,
             })
           : buildCreateSlotDropBaw({
@@ -530,7 +521,7 @@ export default function CreatePage() {
               maxSlots: snapCount,
               endTime: freshEndTime,
               termsHash: published.termsHash,
-              fromAddress: snapFromAddr,
+              fromAddress: undefined,
               chain: ACTIVE_CHAIN,
             });
 
@@ -1161,7 +1152,7 @@ export default function CreatePage() {
                 now (plus a small network fee). It is locked in the contract until the raffle is drawn or, if nobody enters, returned to you.
               </li>
               <li>
-                After it closes, <strong>only you</strong> can draw the winners for 7 days. If you don&apos;t, anyone can draw so entrants are not stuck. There is no bounty.
+                After it closes, <strong>only you</strong> can draw the winners for 7 days. If you don&apos;t, anyone can draw so entrants are not stuck. Drawing is unpaid — only a small network fee.
               </li>
               {prizePreview && prizePreview.winners > 1 && (
                 <li>
@@ -1170,7 +1161,7 @@ export default function CreatePage() {
                 </li>
               )}
               <li>
-                You need a Binance Agent ID in your wallet to create a raffle.
+                You need a Binance Agent ID in your wallet to create a raffle. <Link href="/agent-id" className="inline-link">How to get one</Link>.
               </li>
             </ul>
           ) : (
@@ -1184,7 +1175,7 @@ export default function CreatePage() {
                   : "Claiming is free (gas only), one spot per Binance Agent ID."}
               </li>
               <li>
-                You need a Binance Agent ID in your wallet to create a spot drop.
+                You need a Binance Agent ID in your wallet to create a spot drop. <Link href="/agent-id" className="inline-link">How to get one</Link>.
               </li>
             </ul>
           )}
@@ -1208,7 +1199,7 @@ export default function CreatePage() {
 
           {walletHasNoAgentId && (
             <div className="notice notice-error" role="alert">
-              This wallet doesn&apos;t hold a Binance Agent ID yet. Switch to a wallet with an Agent ID to create a drop.{" "}
+              This wallet doesn&apos;t hold a Binance Agent ID yet. Switch to a wallet with an Agent ID to create a drop. <Link href="/agent-id" className="inline-link">How to get a Binance Agent ID</Link>.{" "}
               {connectedSender && (
                 <button
                   type="button"
@@ -1277,24 +1268,8 @@ export default function CreatePage() {
           <summary>For AI agents — copy baw command instead</summary>
           <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
             <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-              Want your AI agent to create this drop with the Binance Agentic Wallet CLI? Paste an optional Agent wallet address below, then copy the command.
+              Copy this command and give it to your AI agent. The agent&apos;s own wallet is the sender — you don&apos;t need to paste an address.
             </p>
-
-            <div className="field">
-              <label className="field-label" htmlFor="agent-wallet">
-                Agent wallet address (optional)
-              </label>
-              <input
-                id="agent-wallet"
-                type="text"
-                className="input input-mono"
-                placeholder="0x…"
-                value={agentWalletInput}
-                onChange={(e) => setAgentWalletInput(e.target.value)}
-                spellCheck={false}
-                autoComplete="off"
-              />
-            </div>
 
             {commandHasNoAgentId && (
               <div className="notice notice-error" role="alert">

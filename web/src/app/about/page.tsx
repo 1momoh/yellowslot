@@ -86,8 +86,9 @@ export default function AboutPage() {
             </h2>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
               Raffles are free to enter (gas only) and can split a BNB or USDT prize evenly across
-              1 to 100 unique winners, with up to 10,000 entrants per raffle. There is no draw
-              bounty. (Paid spot drops are first-come, first-served and have no draw.)
+              1 to 100 unique winners, with up to 10,000 entrants per raffle. Drawing is unpaid
+              — the person who triggers it pays only gas. (Paid spot drops are first-come,
+              first-served and have no draw.)
             </p>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
               <strong>Creator draw window + 7-day public fallback:</strong> After a raffle closes

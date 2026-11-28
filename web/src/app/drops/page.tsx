@@ -326,7 +326,13 @@ export default function DropsPage() {
       ) : filtered.length === 0 ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <EmptyState
-            message={activeTab === "live" ? "No live drops right now." : "No ended drops yet."}
+            message={
+              activeTab === "live"
+                ? counts.live === 0 && counts.ended === 0
+                  ? "No raffles or spots yet — create the first one."
+                  : "No live drops right now."
+                : "No ended drops yet."
+            }
           />
           {activeNextCursor && (
             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>

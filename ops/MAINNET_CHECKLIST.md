@@ -1,4 +1,4 @@
-# Mainnet checklist (BSC, chain 56) — v1 deployed 23 Nov 2026; v2 deploy TBD (see DEPLOYMENTS.md)
+# Mainnet checklist (BSC, chain 56) — v2 live at 0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B (28 Nov 2026). BscScan verified (standard JSON input, solc 0.8.24, optimizer 200, evm cancun, MIT) and Sourcify exact match. Previous v1 at 0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af is immutable and left untouched. Historical deploy steps below are kept as a record.
 
 Status: previous immutable v1 contract deployed at `0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af` (left untouched). For v2 (multi-winner raffles, no draw bounty, 7-day creator grace + public fallback), deploy a fresh contract using the steps below and point `web/src/lib/config.ts`, `scripts/verify-live.mjs`, and the VPS fallback keeper at the new address.
 
@@ -20,7 +20,7 @@ Steps:
 2. Optional: set OPERATOR=<hardware/multisig wallet> (default = deployer).
 3. Dry run: `./ops/deploy-mainnet.sh` (simulation only, prints preflight + gas).
 4. Deploy + verify: `CONFIRM=DEPLOY_MAINNET ./ops/deploy-mainnet.sh`.
-5. Confirm "Contract Source Code Verified" on bscscan.com for the new address.
+5. Confirm "Contract Source Code Verified" on bscscan.com for the new address. **Done** for v2 `0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B` (BscScan standard JSON input + Sourcify exact match).
 6. web/src/lib/config.ts: CHAINS.mainnet.enabled = true, yellowSlotAddress, deployBlock, bawSupported = true, ACTIVE_CHAIN = "mainnet". Build + `npx wrangler deploy`.
 7. Keeper: new key, /etc/yellowslot/keeper-mainnet.env (chmod 600, CHAIN_ID=56, RPC https://bsc-dataseed.bnbchain.org), copy the unit as yellowslot-keeper-mainnet.service/.timer.
 8. Create the real raffle yourself (Agent ID wallet: baw preview → confirm → execute).

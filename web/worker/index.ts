@@ -2176,11 +2176,11 @@ baw contract-call execute --requestId <REQUEST_ID> --json
 
 ## 5. Create a drop (publish terms first, then preview -> confirm -> execute)
 1. Publish canonical \`ys-terms/1\` JSON (<= 8 KiB) via \`POST ${origin}/api/terms\`:
-   - For raffles, include \`"winnerCount"\` (integer string \`1..100\`) and \`"winnerMethod": "future-blockhash-v2"\`. Do not include draw bounty or max entrants.
+   - For raffles, include \`"winnerCount"\` (integer string \`1..100\`) and \`"winnerMethod": "future-blockhash-v2"\`. Do not include a draw fee or max entrants.
    - Returns \`{ "termsHash": "0x...", "url": "${origin}/terms/0x....json" }\`.
    - Verify \`keccak256(canonicalBytes) === termsHash\`. Never create a drop before terms are published and verified.
 2. Build calldata for \`createRaffle(prizeToken, prizeAmount, endTime, winnerCount, termsHash)\` or \`createSlotDrop(payToken, price, maxSlots, endTime, termsHash)\`:
-   - Native BNB raffle: \`--value\` = \`prizeAmount\` (no draw bounty).
+   - Native BNB raffle: \`--value\` = \`prizeAmount\` (prize only; drawing is unpaid).
    - ERC-20 raffle (configured USDT only, 18 decimals): first preview/confirm/execute an exact-amount \`approve(YellowSlot, prizeAmount)\`, then \`createRaffle\` with \`--value 0\`.
    - Spot drop: \`--value 0\`.
 3. Preview with \`baw contract-call preview ...\`, show the user the prize, winner count, gas, and risks, wait for explicit confirmation, then run \`baw contract-call execute --requestId <REQUEST_ID> --json\`.`
@@ -2192,11 +2192,11 @@ The \`baw\` CLI supports BSC mainnet (chain 56) only. On this active testnet dep
 
 ## 5. Create a drop on BSC Testnet (chain 97, raw transactions)
 1. Publish canonical \`ys-terms/1\` JSON (<= 8 KiB) via \`POST ${origin}/api/terms\`:
-   - For raffles, include \`"winnerCount"\` (integer string \`1..100\`) and \`"winnerMethod": "future-blockhash-v2"\`. Do not include draw bounty or max entrants.
+   - For raffles, include \`"winnerCount"\` (integer string \`1..100\`) and \`"winnerMethod": "future-blockhash-v2"\`. Do not include a draw fee or max entrants.
    - Returns \`{ "termsHash": "0x...", "url": "${origin}/terms/0x....json" }\`.
    - Verify \`keccak256(canonicalBytes) === termsHash\`. Never create a drop before terms are published and verified.
 2. Build raw chain-${ACTIVE_CHAIN.chainId} transaction for \`createRaffle(prizeToken, prizeAmount, endTime, winnerCount, termsHash)\` or \`createSlotDrop(payToken, price, maxSlots, endTime, termsHash)\`:
-   - Native ${ACTIVE_CHAIN.nativeSymbol} raffle: \`value\` = \`prizeAmount\` (no draw bounty).
+   - Native ${ACTIVE_CHAIN.nativeSymbol} raffle: \`value\` = \`prizeAmount\` (prize only; drawing is unpaid).
    - Configured 18-decimal USDT raffle (when enabled): first send an exact-amount \`approve(YellowSlot, prizeAmount)\` with separate user approval and wait for confirmation, then send \`createRaffle\` with \`value\` = \`0\`.
    - Spot drop: \`value\` = \`0\`.
 3. Show the user the network, destination, prize, winner count, and gas estimate, and **WAIT** for explicit confirmation before sending.
@@ -2258,15 +2258,28 @@ Call \`balanceOf(<AGENT_WALLET>)\` on \`${ACTIVE_CHAIN.registryAddress}\`:
 - Creators must also hold an Agent ID (\`balanceOf(creator) > 0\`) to call \`createRaffle\` or \`createSlotDrop\`.
 - Deduplication key is \`bytes32(uint256(uint160(wallet)))\` (one entry/claim per Agent ID wallet).
 - Check \`hasEnteredRaffle(id, key)\` or \`hasClaimedSlot(id, key)\` before previewing or sending.
+- Official claim steps (Binance App, not this site): ${origin}/agent-id
 
 ${activeExecutionSection}
 
-## 6. Draw lifecycle (creator 7-day grace -> public fallback) & keeper
-Raffles use a free future-blockhash draw (no oracle fee, no draw bounty; \`prevrandao\` is not used). Up to \`10,000\` entrants and \`1..100\` unique winners per raffle.
-- **Creator grace (7 days):** Only the raffle creator can call \`closeAndCommit(id)\` and \`draw(id)\` until \`endTime + 7 days\` (\`creatorDrawDeadline(id)\`). After that (\`publicDrawOpen(id) == true\`), anyone — including the YellowSlot fallback keeper — can call them so entrants are never stuck.
-- \`closeAndCommit(id)\` when \`canCommit(id) == true\` (ended or at 10,000-entrant cap with >= 1 entrant, OR an expired commitment): freezes entrants and sets \`targetBlock = block.number + 20\` (~9s on BSC). If a reveal window is missed, calling \`closeAndCommit(id)\` again sets a fresh target block while keeping all entrants and the escrowed prize intact (prizes are never voided/seized from entrants).
-- \`draw(id)\` when \`canDraw(id) == true\` (\`block.number > targetBlock + 5\`, i.e. from \`targetBlock + 6\`, and \`<= revealDeadlineBlock(id)\`, \`7,800\` blocks / ~58.5 min via EIP-2935 block history, or \`250\` blocks without history): derives \`seed = keccak256(abi.encode(h0, h1, h2, id, entrantCount, contract, chainId, targetBlock))\`, picks \`k = min(winnerCount, entrantCount)\` unique winners via sparse partial Fisher-Yates, pays each \`share = prizeAmount / winnerCount\`, and returns any unused slots or rounding dust (\`prizeAmount - share * k\`) to the creator (with pull-credit fallback).
-- \`refundEmpty(id)\` when \`canRefundEmpty(id) == true\` (\`endTime\` passed with 0 entrants): anyone can return the full prize to the creator.
+## 6. Draw my raffle (creator flow)
+After a raffle ends (or hits the 10,000-entrant cap) with at least one entrant, the creator draws the winners. This is two transactions: \`closeAndCommit(id)\` then \`draw(id)\`.
+
+**7-day creator window:** Only the raffle creator can call \`closeAndCommit(id)\` and \`draw(id)\` until \`endTime + 7 days\` (\`creatorDrawDeadline(id)\`). After that (\`publicDrawOpen(id) == true\`), anyone — including the YellowSlot fallback keeper — can call them so entrants are never stuck. Drawing is unpaid (gas only). There is no fee to draw. The agent's own wallet is the sender; do not ask the user to paste an address.
+
+Do these steps in order, one transaction at a time. For each step: run \`baw contract-call preview\`, show parsedTx, simulationResult, and risks, and only run \`baw contract-call execute --requestId <REQUEST_ID> --json\` after explicit user confirmation. Never skip the preview.
+
+1. Lock in the draw:
+   baw contract-call preview --binanceChainId ${ACTIVE_CHAIN.bawChainId} --from <AGENT_WALLET> --to ${ACTIVE_CHAIN.bawSupported ? ACTIVE_CHAIN.yellowSlotAddress : "<YELLOWSLOT_MAINNET>"} --value 0 --inputData <CLOSE_AND_COMMIT_CALLDATA> --json
+   \`closeAndCommit(id)\` is allowed when \`canCommit(id) == true\` (ended or at cap with >= 1 entrant, OR an expired commitment). It freezes entrants and sets \`targetBlock = block.number + 20\` (~9s on BSC).
+2. Wait until \`block.number >= targetBlock + 6\` (the contract needs the hashes of \`targetBlock\`, \`+1\`, and \`+2\`).
+3. Draw winners:
+   baw contract-call preview --binanceChainId ${ACTIVE_CHAIN.bawChainId} --from <AGENT_WALLET> --to ${ACTIVE_CHAIN.bawSupported ? ACTIVE_CHAIN.yellowSlotAddress : "<YELLOWSLOT_MAINNET>"} --value 0 --inputData <DRAW_CALLDATA> --json
+   \`draw(id)\` is allowed when \`canDraw(id) == true\` (\`block.number > targetBlock + 5\` and \`<= revealDeadlineBlock(id)\`; 7,800 blocks / ~58.5 min with EIP-2935 history, or 250 without). It derives \`seed = keccak256(abi.encode(h0, h1, h2, id, entrantCount, contract, chainId, targetBlock))\`, picks \`k = min(winnerCount, entrantCount)\` unique winners, pays each \`share = prizeAmount / winnerCount\`, and returns unused slots or rounding dust to the creator.
+4. If the reveal window was missed, run \`closeAndCommit(id)\` again to lock a fresh target block (entries and the escrowed prize stay intact; prizes are never voided), wait, then \`draw(id)\`.
+5. If nobody entered (\`canRefundEmpty(id) == true\`), anyone can call \`refundEmpty(id)\` to return the full prize to the creator.
+
+The user can also draw from the raffle page in the browser with Binance Wallet. A fallback keeper waits during the creator's 7-day grace, then handles draw > refundEmpty > closeAndCommit as public fallback.
 
 ## 7. Verify raffle fairness
 \`\`\`
@@ -2341,8 +2354,8 @@ YellowSlot is an independent project and is not affiliated with or endorsed by B
 - baw CLI runnable on this deployment: ${ACTIVE_CHAIN.bawSupported ? "yes" : "no (mainnet only)"}
 
 ## Raffle draw lifecycle & fallback keeper
-- Free commit/reveal future-blockhash draw (no oracle fee, no draw bounty; prevrandao is not used). Up to 10,000 entrants and 1-100 unique winners per raffle.
-- Creator grace (7 days): only the raffle creator can call closeAndCommit(id) or draw(id) until endTime + 7 days (creatorDrawDeadline(id)). After that (publicDrawOpen(id) == true), anyone can draw so entrants are never stuck.
+- Free commit/reveal future-blockhash draw (no oracle fee; drawing is unpaid, gas only; prevrandao is not used). Up to 10,000 entrants and 1-100 unique winners per raffle.
+- Draw my raffle: after close, the creator runs closeAndCommit(id) then draw(id) via baw preview -> confirm -> execute (or Binance Wallet on the raffle page). Only the creator can do this for 7 days after endTime (creatorDrawDeadline(id)). After that (publicDrawOpen(id) == true), anyone can draw so entrants are never stuck. Drawing is unpaid (gas only).
 - closeAndCommit(id): commits targetBlock = block.number + 20 (~9s). If a reveal window expires, calling closeAndCommit(id) again sets a new target block while keeping all entrants and the escrowed prize intact (no voiding).
 - draw(id): callable once block.number > targetBlock + 5 (from targetBlock + 6) and <= targetBlock + 7800 (~58.5 min via EIP-2935 block history, or 250 blocks without history); picks k = min(winnerCount, entrantCount) unique winners, pays each share = prizeAmount / winnerCount, and returns any unused slots or rounding dust to the creator.
 - refundEmpty(id): anyone can call once endTime passed with 0 entrants; returns the full prize to the creator.

@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { href: "/drops", label: "Drops" },
   { href: "/create", label: "Create" },
   { href: "/about", label: "How it works" },
+  { href: "/agent-id", label: "Get Agent ID" },
 ];
 
 export function SiteHeader() {

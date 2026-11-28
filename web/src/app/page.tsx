@@ -15,7 +15,6 @@ import { ACTIVE_CHAIN } from "@/lib/config";
 import { useChainNow } from "@/lib/useNow";
 import { HangingTicket } from "@/components/HangingTicket";
 import { DropRow } from "@/components/DropRow";
-import { RaffleFlowBento } from "@/components/RaffleFlowBento";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
 
 function dropKey(d: DropSummary): string {
@@ -164,7 +163,10 @@ export default function LandingPage() {
               <li>
                 <span className="how-to-num mono text-yellow">02</span>
                 <strong>Enter with Agent ID</strong>
-                <p className="muted">Use Binance Wallet or copy the command for your AI agent.</p>
+                <p className="muted">
+                  Use Binance Wallet or copy the command for your AI agent. Need an ID?{" "}
+                  <Link href="/agent-id" className="inline-link">How to get a Binance Agent ID</Link>
+                </p>
               </li>
               <li>
                 <span className="how-to-num mono text-yellow">03</span>
@@ -188,7 +190,13 @@ export default function LandingPage() {
               description={descriptions[dropKey(featuredDrop)]}
             />
           ) : (
-            <EmptyState message="No open drops right now." />
+            <EmptyState
+              message={
+                raffles.length === 0 && slots.length === 0
+                  ? "No raffles or spots yet — create the first one."
+                  : "No open drops right now."
+              }
+            />
           )}
         </div>
       </section>
@@ -207,7 +215,13 @@ export default function LandingPage() {
         ) : error ? (
           <ErrorState message={error} onRetry={() => load(false)} />
         ) : openDrops.length === 0 ? (
-          <EmptyState message="No live drops right now." />
+          <EmptyState
+            message={
+              raffles.length === 0 && slots.length === 0
+                ? "No raffles or spots yet — create the first one."
+                : "No live drops right now."
+            }
+          />
         ) : (
           <div className="drops-table-wrap">
             <div className="drop-row-header mono" aria-hidden="true">
@@ -232,8 +246,43 @@ export default function LandingPage() {
           </div>
         )}
       </section>
-      {/* HOW A RAFFLE WORKS (Stageshow-crafted faux UI bento) */}
-      <RaffleFlowBento />
+      <section className="section" aria-labelledby="how-raffle-works">
+        <div className="section-head">
+          <h2 id="how-raffle-works" className="section-title">
+            How a raffle works
+          </h2>
+        </div>
+        <p className="prose muted" style={{ margin: "0 0 22px", maxWidth: 640 }}>
+          The prize is locked in the contract before anyone enters. Winners split it evenly.
+          Nobody can take it away from entrants.
+        </p>
+        <ol className="how-to-steps">
+          <li>
+            <span className="how-to-num mono text-yellow">01</span>
+            <strong>Set the prize</strong>
+            <p className="muted">
+              Pick BNB or USDT and how many unique winners (1–100) share it. Every winner gets an
+              equal share; if fewer people enter, the leftover comes back to you.
+            </p>
+          </li>
+          <li>
+            <span className="how-to-num mono text-yellow">02</span>
+            <strong>Free entry, one ticket per Agent ID</strong>
+            <p className="muted">
+              Only wallets holding a soulbound Binance Agent ID can enter. One ticket per wallet,
+              up to 10,000 entrants.
+            </p>
+          </li>
+          <li>
+            <span className="how-to-num mono text-yellow">03</span>
+            <strong>Creator draws, then anyone can</strong>
+            <p className="muted">
+              After it closes, the creator has 7 days to draw. If they don&apos;t, anyone can.
+              Winners come from three future BNB Chain block hashes, and anyone can check the math.
+            </p>
+          </li>
+        </ol>
+      </section>
     </div>
   );
 }

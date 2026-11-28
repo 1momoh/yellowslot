@@ -33,10 +33,10 @@ import type { ExpectedTermsFields, TermsVerificationResult } from "@/lib/terms";
 import { RaffleTicketCard } from "@/components/TicketCard";
 import { TermsBadge } from "@/components/TermsBadge";
 import { CommandPanel } from "@/components/CommandPanel";
-import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
+import { type ConnectedWalletState } from "@/components/WalletBar";
+import { DrawWinnersPanel } from "@/components/DrawWinnersPanel";
 import { WithdrawBalancePanel } from "@/components/WithdrawBalancePanel";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
-import { ErrorNotice } from "@/components/ErrorNotice";
 
 const ENTRANT_PAGE_SIZE = 50;
 
@@ -513,69 +513,33 @@ function RaffleDetailInner() {
         </section>
       )}
 
-      {/* Draw action OR calm creator-grace explanation */}
-      {primaryAction ? (
-        <section className="panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div className="ticket-meta-row">
-            <h2 className="display" style={{ fontSize: 26 }}>
-              {isCreator ? "Draw your raffle" : "Run the draw"}
-            </h2>
-            <span className="stamp">
-              {raffle?.publicDrawOpen ? "Public fallback open" : isCreator ? "Creator" : "Ready"}
-            </span>
-          </div>
-          <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-            {primaryAction.note}
-          </p>
-          <WalletBar wallet={wallet} onChange={setWallet} compact />
-          <button
-            type="button"
-            className="btn btn-primary btn-lg btn-full"
-            disabled={!wallet || wrongChain || txBusy}
-            onClick={() => runAction(primaryAction.fn)}
-          >
-            {txBusy ? "Confirm in wallet…" : primaryAction.label}
-          </button>
-          {txHash && (
-            <div className={txStatus === "reverted" ? "notice notice-error" : "notice"}>
-              {txStatus === "pending" && "Waiting for confirmation: "}
-              {txStatus === "confirmed" && "Transaction confirmed: "}
-              {txStatus === "reverted" && "Transaction failed: "}
-              {txStatus === "timeout" && "Still waiting for confirmation: "}
-              <a
-                href={explorerTxUrl(txHash)}
-                target="_blank"
-                rel="noreferrer"
-                className="mono inline-link"
-              >
-                {shortAddress(txHash)}
-              </a>
-            </div>
-          )}
-          {txError ? <ErrorNotice error={txError} /> : null}
-        </section>
-      ) : inCreatorGraceForVisitor && raffle ? (
-        <section className="panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div className="ticket-meta-row">
-            <h2 className="display" style={{ fontSize: 26 }}>
-              Waiting for the creator to draw
-            </h2>
-            <span className="stamp stamp-muted">7-day creator window</span>
-          </div>
-          <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-            {revealWindowExpired
-              ? "The previous draw window expired. The creator can lock in a new draw at any time — all entries and the prize stay safe."
-              : "Only the raffle creator can draw the winners for the first 7 days after close."}{" "}
-            If they haven&apos;t drawn by{" "}
-            <strong className="mono">{formatUtcDate(raffle.creatorDrawDeadline)}</strong>, anyone
-            can run the draw so entrants are not stuck.
-          </p>
-          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-            Are you the creator? Connect your wallet below to unlock the draw button.
-          </p>
-          <WalletBar wallet={wallet} onChange={setWallet} compact />
-        </section>
-      ) : null}
+      <DrawWinnersPanel
+        raffleId={activeSummary.id}
+        show={Boolean(
+          raffle &&
+            raffle.state !== 3 &&
+            raffle.state !== 4 &&
+            (primaryAction ||
+              inCreatorGraceForVisitor ||
+              (raffle.state === 2) ||
+              (raffle.state === 1 &&
+                raffle.entrants > 0 &&
+                (nowSec >= raffle.endTime || raffle.entrants >= MAX_ENTRANTS)))
+        )}
+        isCreator={isCreator}
+        publicDrawOpen={Boolean(raffle?.publicDrawOpen)}
+        creatorDrawDeadline={activeSummary.creatorDrawDeadline}
+        revealWindowExpired={revealWindowExpired}
+        primaryAction={primaryAction}
+        wallet={wallet}
+        onWalletChange={setWallet}
+        wrongChain={wrongChain}
+        txBusy={txBusy}
+        txHash={txHash}
+        txStatus={txStatus}
+        txError={txError}
+        onRun={runAction}
+      />
 
       {/* Everything else collapsed in <details> */}
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>

@@ -44,7 +44,7 @@ Run the site locally with `cd web && npm run dev`. It reads mainnet by default.
 
 ## How it works
 
-- **Raffles** are free to enter (gas only). The creator escrows the exact prize (BNB or USDT) and chooses **1–100 unique winners** — no draw bounty, no creator-set entry cap (protocol cap is 10,000 entrants). Each winner gets `prizeAmount / winnerCount`; if fewer people enter than winners, every entrant wins one share and the leftover returns to the creator.
+- **Raffles** are free to enter (gas only). The creator escrows the exact prize (BNB or USDT) and chooses **1–100 unique winners** — no fee to draw, no creator-set entry cap (protocol cap is 10,000 entrants). Each winner gets `prizeAmount / winnerCount`; if fewer people enter than winners, every entrant wins one share and the leftover returns to the creator.
 - **Spot drops** are first come, first served, free or paid in BNB or USDT.
 - Both creators and entrants must hold an Agent ID (`registry.balanceOf(wallet) > 0`). Each Agent ID wallet gets one entry or one slot per drop.
 - Creators and entrants can use **Binance Wallet** directly in the browser, or agents can use the Binance Agentic Wallet `baw` CLI with a preview → confirm → execute flow. YellowSlot never asks for seed phrases, keys or pairing codes.
@@ -56,6 +56,18 @@ Run the site locally with `cd web && npm run dev`. It reads mainnet by default.
 3. From `targetBlock + 6`, `draw` computes the seed from the hashes of `targetBlock`, `+1` and `+2` plus the raffle data and `targetBlock`, selects `min(winnerCount, entrantCount)` unique winners via sparse partial Fisher–Yates, pays each share, and returns any unused slots or rounding dust to the creator.
 4. If the ~58.5-minute reveal window (7,800 blocks via EIP-2935 block history) expires, calling `closeAndCommit` again sets a fresh target block while keeping all entrants and the escrowed prize intact — prizes are never voided or seized from entrants. If nobody entered, anyone can call `refundEmpty` to return the full prize to the creator.
 5. `/api/proof/<id>` re-reads the three block hashes and the entrant list and recomputes the seed and every winner, so anyone can check a draw.
+
+## How to get a Binance Agent ID
+
+YellowSlot can only be used by wallets that already hold a Binance Agent ID. YellowSlot does not issue IDs.
+
+Claiming is done in the official Binance App, not on this site. Plain-language steps, with links to official Binance / BNB Chain docs (we do not invent extra steps): **[How to get a Binance Agent ID](https://yellowslot.pages.dev/agent-id)**.
+
+Official starting points:
+
+- [Agent ID](https://web3.binance.com/en/agent-id/binance) — create an Agentic Wallet in the Binance App, choose a name, claim the ID
+- [Install Agentic Wallet](https://developers.binance.com/docs/agentic-wallet/quickstart/install-agentic-wallet) — Binance account, then an MPC Wallet in the app, then an Agentic Wallet
+- [Agentic Wallet skill](https://www.binance.com/en/skills/detail/binance-web3/binance-agentic-wallet) / [claim-status notes](https://github.com/binance/binance-skills-hub/blob/main/skills/binance-web3/binance-agentic-wallet/references/agent-id-claim-status.md) — claim in the app under Web3 wallet → Agent ID (not via the CLI)
 
 ## Claims and how to check them
 
@@ -71,7 +83,7 @@ Code is in [`contracts/src/YellowSlot.sol`](contracts/src/YellowSlot.sol); tests
 | Creator draws for 7 days, then anyone can; missed reveal recommits instead of voiding | Entrants and prize stay intact until settled | `closeAndCommit`, `draw`, `publicDrawOpen` | `test_OnlyCreatorDuringGraceAndAnyoneDrawsAtDeadline`, `test_RecommitKeepsEntrantsAndEscrowAndUsesNewTarget` |
 | Even split per winner, unused slots and dust return to creator; empty raffles refund | Remainder pushed or credited to creator | `draw`, `refundEmpty` | `test_ExactTenOfTen`, `test_SevenOfTenReturnsUnusedSlots`, `test_ThreeWayDustAndPayoutEvents`, `test_RefundEmptyNativeAndDelistedTokenWhilePaused` |
 | The contract always holds enough to pay everyone it owes | Invariant run over random actions | accounting in `withdraw` / credits | `invariant_SolvencyAndIndependentAccounting`, `invariant_EntrantsEligibleAndWinnersUnique` |
-| The deployed v1 contract is verified | BscScan + Sourcify exact match (creation and runtime); v2 mainnet deploy TBD | — | `npm run verify:live` |
+| The deployed v2 contract is verified | [BscScan code tab](https://bscscan.com/address/0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B#code) shows `YellowSlot`, solc 0.8.24, optimizer 200, evm cancun, MIT; [Sourcify exact match](https://repo.sourcify.dev/56/0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B) (creation and runtime). Previous v1 at `0xD019…f6af` is also verified and left untouched. | — | `npm run verify:live` |
 
 ## Try to break it
 
@@ -121,7 +133,7 @@ Full plain-language version: https://yellowslot.pages.dev/about
 | Criterion | Evidence |
 |---|---|
 | Agent ID integration depth (30%) | Agent ID gates every write path (create, enter, claim) on-chain, and it is the dedupe key; see the claims table |
-| Practicality (25%) | Free-to-enter multi-winner raffles (1–100 winners) and paid drops in BNB or USDT with no draw bounty; Binance Wallet in browser + `baw` CLI for agents; `/skill.md` and `/llms.txt` |
+| Practicality (25%) | Free-to-enter multi-winner raffles (1–100 winners) and paid drops in BNB or USDT with no fee to draw; Binance Wallet in browser + `baw` CLI for agents; `/skill.md` and `/llms.txt` |
 | Completion (25%) | Verified v2 contract, live site and API, fallback keeper, 43 passing tests (incl. fuzz & invariants), one-command verify, CI |
 | Innovation (20%) | Identity-gated multi-winner raffles with keyless, re-checkable 3-block-hash draws, 7-day creator grace, and recommit-never-void escrow |
 | Pioneer award | Every entry and claim is an on-chain interaction from an Agent ID wallet with the verified contract |
