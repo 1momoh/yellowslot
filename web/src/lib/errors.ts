@@ -13,11 +13,16 @@ const YELLOWSLOT_ERROR_REASONS: Record<string, string> = {
   RaffleEnded: "Entries for this raffle have closed.",
   RaffleFull: "This raffle is full.",
   RaffleNotOpen: "This raffle is not open for entries.",
-  RaffleNotCommitted: "Entries have not been locked for the draw yet.",
+  RaffleNotCommitted: "The draw has not been locked in yet.",
   RaffleNotClosable: "Entries cannot be locked yet.",
-  RaffleNotVoidable: "This raffle cannot be cancelled right now.",
-  DrawTooEarly: "The committed target blocks and finality confirmations have not arrived yet. Wait a few seconds and try again.",
-  RevealWindowExpired: "The draw window has passed. Anyone can cancel and return the prize to the creator.",
+  OnlyCreatorOrAfterGrace:
+    "Only the creator can draw during the first 7 days after close. After that, anyone can.",
+  RevealWindowStillOpen:
+    "A draw is already in progress. Wait for the current draw window to finish before starting a new one.",
+  DrawTooEarly:
+    "The target blocks are still confirming. Wait a few seconds and try again.",
+  RevealWindowExpired:
+    "That draw window expired. Lock in a new draw to pick winners — all entries and the prize are still safe.",
   BlockHashUnavailable: "The required block hash is no longer available.",
   RaffleNotEnded: "Entries have not closed yet.",
   RaffleNotFound: "This raffle could not be found.",
@@ -32,14 +37,12 @@ const YELLOWSLOT_ERROR_REASONS: Record<string, string> = {
   HasEntrants: "This raffle already has entries.",
   NothingToWithdraw: "There is nothing available to withdraw.",
   TokenNotAllowed: "This currency is not currently allowed.",
-  DrawBountyTooLow: "The draw bounty must be at least 0.0005 BNB.",
-  DrawBountyTooHigh: "The draw bounty exceeds the maximum allowed (0.05 BNB).",
   InvalidHistoryContract: "Invalid block history contract configuration.",
   InvalidCommitDelay: "Invalid commit delay configuration.",
   InvalidMsgValue: "The amount sent did not match what is required.",
-  InvalidAmount: "Enter a valid positive amount.",
+  InvalidAmount: "Enter a valid positive amount (at least 1 smallest unit per winner).",
   InvalidEndTime: "Choose a valid closing time within 30 days.",
-  InvalidMaxEntrants: "Choose a valid maximum number of entries.",
+  InvalidWinnerCount: "Choose between 1 and 100 winners.",
   InvalidMaxSlots: "Choose a valid number of spots.",
 };
 

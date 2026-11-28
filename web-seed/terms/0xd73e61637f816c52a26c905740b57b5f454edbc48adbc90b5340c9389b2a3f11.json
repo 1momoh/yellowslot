@@ -1,1 +1,0 @@
-{"chainId":"97","description":"YellowSlot demo raffle: 0.005 tBNB for one Agent ID","endTime":"1795803101","maxEntrants":"500","prizeAmount":"5000000000000000","prizeToken":"0x0000000000000000000000000000000000000000","schema":"ys-terms/1","winnerMethod":"chainlink-vrf-v2.5"}

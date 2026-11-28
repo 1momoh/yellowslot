@@ -12,7 +12,7 @@ import { shortHash } from "@/lib/format";
 function serializeExpected(expected?: ExpectedTermsFields): string {
   if (!expected) return "";
   if (expected.kind === "raffle") {
-    return `r:${expected.chainId}:${expected.endTime}:${expected.maxEntrants}:${expected.prizeAmount.toString()}:${expected.prizeToken.toLowerCase()}`;
+    return `r:${expected.chainId}:${expected.endTime}:${expected.winnerCount}:${expected.prizeAmount.toString()}:${expected.prizeToken.toLowerCase()}`;
   }
   return `s:${expected.chainId}:${expected.endTime}:${expected.maxSlots}:${expected.price.toString()}:${expected.payToken.toLowerCase()}`;
 }

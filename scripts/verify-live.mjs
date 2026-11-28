@@ -2,9 +2,9 @@
 const SITE = process.env.YS_SITE || "https://yellowslot.pages.dev";
 const RPCS = process.env.BSC_RPC ? [process.env.BSC_RPC]
   : ["https://bsc-dataseed.bnbchain.org", "https://bsc-dataseed1.defibit.io", "https://bsc-rpc.publicnode.com"];
-const CONTRACT = "0xd0196daa5c4bc2fca8c3acf3f72d0b509567f6af";
+const CONTRACT = "0xccdb8732ccb32dd41436de97a80ef835b7bc409b";
 const REGISTRY = "0x60b9262456de011f7d15a54cdd8c48baaa8b022f";
-const DEPLOY_TX = "0x5cb62d51a7b3fcee4418a6ca9801645edc109fd1211051ca64076612583c604a";
+const DEPLOY_TX = "0x771340dc69dae85d2c7389fcc8cec1165cc6fa7229c7da48fb0bc31dc94c54c0";
 
 let ok = 0, total = 0;
 function check(name, cond, detail = "") {
@@ -43,7 +43,7 @@ try {
   check("registry() is the Agent ID registry", word(await call("0x7b103999")) === REGISTRY);
   check("MAX_DURATION() is 30 days", BigInt(await call("0xb1724b46")) === 2592000n);
   const receipt = await rpc("eth_getTransactionReceipt", [DEPLOY_TX]);
-  check("deploy tx succeeded at block 135312612", receipt && receipt.status === "0x1" && parseInt(receipt.blockNumber, 16) === 135312612);
+  check("deploy tx succeeded at block 136251037", receipt && receipt.status === "0x1" && parseInt(receipt.blockNumber, 16) === 136251037);
   check("deploy tx created this contract", receipt && String(receipt.contractAddress).toLowerCase() === CONTRACT);
 } catch (e) {
   check("live checks ran", false, e.message);

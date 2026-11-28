@@ -1,7 +1,13 @@
 import { getAddress, isAddress, padHex, parseAbiItem, type Address, type Hex } from "viem";
 import { YELLOW_SLOT_ABI } from "./abi/yellowSlot";
 import { AGENT_REGISTRY_ABI } from "./abi/agentRegistry";
-import { ACTIVE_CHAIN, isUnsafeAmountWei, ZERO_ADDRESS } from "./config";
+import {
+  ACTIVE_CHAIN,
+  CREATOR_DRAW_GRACE_SECONDS,
+  isUnsafeAmountWei,
+  MAX_ENTRANTS,
+  ZERO_ADDRESS,
+} from "./config";
 import { getLogsChunked, getPublicClient, mapWithConcurrency } from "./client";
 import { normalizeHandle, raffleStampLabel, slotStampLabel } from "./format";
 
@@ -10,7 +16,7 @@ export function agentKeyFromAddress(address: Address): Hex {
 }
 
 export const EV_RAFFLE_CREATED = parseAbiItem(
-  "event RaffleCreated(uint256 indexed id, address indexed creator, address prizeToken, uint256 prizeAmount, uint256 drawBounty, uint64 endTime, uint32 maxEntrants, bytes32 termsHash)"
+  "event RaffleCreated(uint256 indexed id, address indexed creator, address prizeToken, uint256 prizeAmount, uint64 endTime, uint32 winnerCount, bytes32 termsHash)"
 );
 export const EV_SLOT_DROP_CREATED = parseAbiItem(
   "event SlotDropCreated(uint256 indexed id, address indexed creator, address payToken, uint256 price, uint32 maxSlots, uint64 endTime, bytes32 termsHash)"
@@ -28,7 +34,7 @@ export const EV_DRAW_COMMITTED = parseAbiItem(
   "event DrawCommitted(uint256 indexed id, uint64 targetBlock, uint256 entrantCount)"
 );
 export const EV_RAFFLE_DRAWN = parseAbiItem(
-  "event RaffleDrawn(uint256 indexed id, bytes32 seed, uint32 winnerIndex, address indexed winner, address indexed bountyPaidTo)"
+  "event RaffleDrawn(uint256 indexed id, bytes32 seed, uint32 configuredWinnerCount, uint32 actualWinnerCount, uint256 share, uint256 remainder, address indexed drawnBy)"
 );
 export const EV_PRIZE_CREDITED = parseAbiItem(
   "event PrizeCredited(uint256 indexed id, address indexed winner, address indexed prizeToken, uint256 prizeAmount)"
@@ -40,21 +46,19 @@ export interface RaffleSummary {
   creator: Address;
   prizeToken: Address;
   prizeAmount: bigint;
-  drawBounty: bigint;
   endTime: number;
   targetBlock: number;
   revealDeadlineBlock: number;
-  maxEntrants: number;
+  creatorDrawDeadline: number;
+  publicDrawOpen: boolean;
+  winnerCount: number;
+  drawnWinnerCount: number;
   entrants: number;
-  winnerIndex: number;
   state: number;
   termsHash: Hex;
   seed: Hex;
-  winner: Address;
-  winnerLabelhash: Hex;
   canCommit: boolean;
   canDraw: boolean;
-  canVoid: boolean;
   tokenAllowed: boolean;
 }
 
@@ -81,13 +85,12 @@ export interface DropAvailability {
 }
 
 export function getRaffleAvailability(
-  r: Pick<RaffleSummary, "state" | "endTime" | "entrants" | "maxEntrants">,
+  r: Pick<RaffleSummary, "state" | "endTime" | "entrants">,
   nowSec: number,
   paused = false
 ): DropAvailability {
   const stamp = raffleStampLabel(r.state, r.endTime, nowSec, {
     entrants: r.entrants,
-    maxEntrants: r.maxEntrants,
     paused,
   });
 
@@ -100,7 +103,7 @@ export function getRaffleAvailability(
   if (nowSec >= r.endTime) {
     return { isOpen: false, reason: "Entries closed", stamp };
   }
-  if (r.entrants >= r.maxEntrants) {
+  if (r.entrants >= MAX_ENTRANTS) {
     return { isOpen: false, reason: "Full", stamp };
   }
   return { isOpen: true, reason: null, stamp };
@@ -168,6 +171,15 @@ export interface SlotClaimRecord {
   blockNumber: bigint;
 }
 
+export interface WinnerRecord {
+  index: number;
+  agent: Address;
+  labelhash: Hex;
+  handle: string;
+  share: bigint;
+  credited: boolean;
+}
+
 export interface RaffleDetail extends RaffleSummary {
   creatorHandle: string;
   canRefundEmpty: boolean;
@@ -177,8 +189,10 @@ export interface RaffleDetail extends RaffleSummary {
   entrantIndexByAgent: Record<string, { handle: string; entryNumber: number }>;
   entrantOffset: number;
   entrantLimit: number;
-  winnerHandle: string;
-  /** Whether a completed raffle's prize was pushed directly, credited for withdrawal, or unknown (if logs failed) */
+  winners: WinnerRecord[];
+  winnerShare: bigint;
+  creatorRemainder: bigint;
+  /** Whether a completed raffle's prizes were pushed directly, some credited for withdrawal, or unknown (if logs failed) */
   prizeDelivery: "paid" | "credited" | "unknown";
   commitTxHash?: Hex;
   drawTxHash?: Hex;
@@ -350,7 +364,7 @@ export async function fetchAllDrops(): Promise<AllDropsResult> {
 
   const raffleResults = await mapWithConcurrency(raffleIds, 6, async (id) => {
     try {
-      const [r, count, deadline, canCommit, canDraw, canVoid] = await Promise.all([
+      const [r, count, deadline, drawDeadline, publicOpen, canCommit, canDraw] = await Promise.all([
         client.readContract({
           address: addr,
           abi: YELLOW_SLOT_ABI,
@@ -372,6 +386,18 @@ export async function fetchAllDrops(): Promise<AllDropsResult> {
         client.readContract({
           address: addr,
           abi: YELLOW_SLOT_ABI,
+          functionName: "creatorDrawDeadline",
+          args: [id],
+        }),
+        client.readContract({
+          address: addr,
+          abi: YELLOW_SLOT_ABI,
+          functionName: "publicDrawOpen",
+          args: [id],
+        }),
+        client.readContract({
+          address: addr,
+          abi: YELLOW_SLOT_ABI,
           functionName: "canCommit",
           args: [id],
         }),
@@ -381,12 +407,6 @@ export async function fetchAllDrops(): Promise<AllDropsResult> {
           functionName: "canDraw",
           args: [id],
         }),
-        client.readContract({
-          address: addr,
-          abi: YELLOW_SLOT_ABI,
-          functionName: "canVoid",
-          args: [id],
-        }),
       ]);
       return {
         kind: "raffle" as const,
@@ -394,21 +414,19 @@ export async function fetchAllDrops(): Promise<AllDropsResult> {
         creator: r.creator,
         prizeToken: r.prizeToken,
         prizeAmount: r.prizeAmount,
-        drawBounty: r.drawBounty,
         endTime: Number(r.endTime),
         targetBlock: Number(r.targetBlock),
         revealDeadlineBlock: Number(deadline),
-        maxEntrants: Number(r.maxEntrants),
+        creatorDrawDeadline: Number(drawDeadline),
+        publicDrawOpen: Boolean(publicOpen),
+        winnerCount: Number(r.winnerCount),
+        drawnWinnerCount: Number(r.drawnWinnerCount),
         entrants: Number(count),
-        winnerIndex: Number(r.winnerIndex),
         state: Number(r.state),
         termsHash: r.termsHash,
         seed: r.seed,
-        winner: r.winner,
-        winnerLabelhash: r.winnerLabelhash,
         canCommit: Boolean(canCommit),
         canDraw: Boolean(canDraw),
-        canVoid: Boolean(canVoid),
         tokenAllowed: true,
       };
     } catch {
@@ -498,7 +516,7 @@ interface ApiRaffleDropLogsPayload {
   commitTxHash: Hex | null;
   drawTxHash: Hex | null;
   prizeCredited: boolean;
-  voidTxHash?: Hex | null;
+  creditedWinners?: Address[];
   refundTxHash?: Hex | null;
 }
 
@@ -527,7 +545,8 @@ export async function fetchRaffleDetail(
   id: bigint,
   entrantOffset = 0,
   entrantLimit = 50,
-  bustCache = false
+  bustCache = false,
+  callerAddress?: Address
 ): Promise<RaffleDetail | null> {
   const client = getPublicClient();
   const addr = ACTIVE_CHAIN.yellowSlotAddress;
@@ -536,64 +555,82 @@ export async function fetchRaffleDetail(
   const block = await client.getBlock({ blockTag: "latest" });
   const pinnedBlock = block.number;
 
-  const [r, count, paused, deadline, canCommit, canDraw, canVoid, canRefundEmpty] =
-    await Promise.all([
-      client.readContract({
-        address: addr,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "getRaffle",
-        args: [id],
-        blockNumber: pinnedBlock,
-      }),
-      client.readContract({
-        address: addr,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "entrantCount",
-        args: [id],
-        blockNumber: pinnedBlock,
-      }),
-      client.readContract({
-        address: addr,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "paused",
-        blockNumber: pinnedBlock,
-      }),
-      client.readContract({
-        address: addr,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "revealDeadlineBlock",
-        args: [id],
-        blockNumber: pinnedBlock,
-      }),
-      client.readContract({
-        address: addr,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "canCommit",
-        args: [id],
-        blockNumber: pinnedBlock,
-      }),
-      client.readContract({
-        address: addr,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "canDraw",
-        args: [id],
-        blockNumber: pinnedBlock,
-      }),
-      client.readContract({
-        address: addr,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "canVoid",
-        args: [id],
-        blockNumber: pinnedBlock,
-      }),
-      client.readContract({
-        address: addr,
-        abi: YELLOW_SLOT_ABI,
-        functionName: "canRefundEmpty",
-        args: [id],
-        blockNumber: pinnedBlock,
-      }),
-    ]);
+  const [
+    r,
+    count,
+    paused,
+    deadline,
+    drawDeadline,
+    publicOpen,
+    canCommit,
+    canDraw,
+    canRefundEmpty,
+  ] = await Promise.all([
+    client.readContract({
+      address: addr,
+      abi: YELLOW_SLOT_ABI,
+      functionName: "getRaffle",
+      args: [id],
+      blockNumber: pinnedBlock,
+    }),
+    client.readContract({
+      address: addr,
+      abi: YELLOW_SLOT_ABI,
+      functionName: "entrantCount",
+      args: [id],
+      blockNumber: pinnedBlock,
+    }),
+    client.readContract({
+      address: addr,
+      abi: YELLOW_SLOT_ABI,
+      functionName: "paused",
+      blockNumber: pinnedBlock,
+    }),
+    client.readContract({
+      address: addr,
+      abi: YELLOW_SLOT_ABI,
+      functionName: "revealDeadlineBlock",
+      args: [id],
+      blockNumber: pinnedBlock,
+    }),
+    client.readContract({
+      address: addr,
+      abi: YELLOW_SLOT_ABI,
+      functionName: "creatorDrawDeadline",
+      args: [id],
+      blockNumber: pinnedBlock,
+    }),
+    client.readContract({
+      address: addr,
+      abi: YELLOW_SLOT_ABI,
+      functionName: "publicDrawOpen",
+      args: [id],
+      blockNumber: pinnedBlock,
+    }),
+    client.readContract({
+      address: addr,
+      abi: YELLOW_SLOT_ABI,
+      functionName: "canCommit",
+      args: [id],
+      account: callerAddress,
+      blockNumber: pinnedBlock,
+    }),
+    client.readContract({
+      address: addr,
+      abi: YELLOW_SLOT_ABI,
+      functionName: "canDraw",
+      args: [id],
+      account: callerAddress,
+      blockNumber: pinnedBlock,
+    }),
+    client.readContract({
+      address: addr,
+      abi: YELLOW_SLOT_ABI,
+      functionName: "canRefundEmpty",
+      args: [id],
+      blockNumber: pinnedBlock,
+    }),
+  ]);
 
   if (Number(r.state) === 0) return null;
 
@@ -644,6 +681,7 @@ export async function fetchRaffleDetail(
   let commitTxHash: Hex | undefined;
   let drawTxHash: Hex | undefined;
   let prizeCredited = false;
+  const creditedWinnerSet = new Set<string>();
 
   let usedWorkerLogs = false;
   const stateNum = Number(r.state);
@@ -675,18 +713,21 @@ export async function fetchRaffleDetail(
         commitTxHash = payload.commitTxHash ?? undefined;
         drawTxHash = payload.drawTxHash ?? undefined;
         prizeCredited = Boolean(payload.prizeCredited);
+        if (Array.isArray(payload.creditedWinners)) {
+          for (const w of payload.creditedWinners) {
+            creditedWinnerSet.add(w.toLowerCase());
+          }
+        }
 
         const coverageRaw = payload.indexedTo ?? payload.headBlock ?? payload.blockNumber ?? "0";
         const coverageBlock = BigInt(coverageRaw || "0");
         const hasCoverage = Boolean(payload.complete) && coverageBlock >= pinnedBlock;
         const drawConsistent = stateNum !== 3 || Boolean(drawTxHash);
-        const voidConsistent = stateNum !== 4 || Boolean(payload.voidTxHash);
-        const refundConsistent = stateNum !== 5 || Boolean(payload.refundTxHash);
+        const refundConsistent = stateNum !== 4 || Boolean(payload.refundTxHash);
         const entrantsConsistent = totalEntrants === 0 || enterItems.length >= totalEntrants;
         logsError = !(
           hasCoverage &&
           drawConsistent &&
-          voidConsistent &&
           refundConsistent &&
           entrantsConsistent
         );
@@ -753,6 +794,9 @@ export async function fetchRaffleDetail(
     commitTxHash = commitLogs[commitLogs.length - 1]?.transactionHash ?? undefined;
     drawTxHash = drawnLogs[drawnLogs.length - 1]?.transactionHash ?? undefined;
     prizeCredited = prizeCreditedLogs.length > 0;
+    for (const pl of prizeCreditedLogs) {
+      if (pl.args.winner) creditedWinnerSet.add((pl.args.winner as Address).toLowerCase());
+    }
   }
 
   const logByLabel = new Map<string, { txHash: Hex; blockNumber: bigint }>();
@@ -793,18 +837,34 @@ export async function fetchRaffleDetail(
     }
   );
 
-  let winnerHandle = "";
-  if (r.winner !== ZERO_ADDRESS) {
+  let winners: WinnerRecord[] = [];
+  let winnerShare = 0n;
+  let creatorRemainder = 0n;
+  if (stateNum === 3) {
     try {
-      winnerHandle = await client.readContract({
-        address: regAddr,
-        abi: AGENT_REGISTRY_ABI,
-        functionName: "handleOf",
-        args: [r.winner],
+      const [winnerAgents, winnerLabelhashes, winnerIndexes, share] = await client.readContract({
+        address: addr,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "getWinners",
+        args: [id],
+        blockNumber: pinnedBlock,
       });
+      winnerShare = share;
+      creatorRemainder = r.prizeAmount - share * BigInt(winnerAgents.length);
+      const handleMap = await resolveHandlesByAddress([...winnerAgents]);
+      winners = winnerAgents.map((agent, i) => ({
+        index: Number(winnerIndexes[i] ?? 0),
+        agent,
+        labelhash: winnerLabelhashes[i] as Hex,
+        handle: handleMap.get(agent.toLowerCase()) ?? "",
+        share,
+        credited: creditedWinnerSet.has(agent.toLowerCase()),
+      }));
     } catch {
-      winnerHandle = "";
+      winners = [];
     }
+  } else if (Number(r.winnerCount) > 0) {
+    winnerShare = r.prizeAmount / BigInt(r.winnerCount);
   }
 
   const entrantIndexByAgent: Record<string, { handle: string; entryNumber: number }> = {};
@@ -849,21 +909,19 @@ export async function fetchRaffleDetail(
     creatorHandle,
     prizeToken: r.prizeToken,
     prizeAmount: r.prizeAmount,
-    drawBounty: r.drawBounty,
     endTime: Number(r.endTime),
     targetBlock: Number(r.targetBlock),
     revealDeadlineBlock: Number(deadline),
-    maxEntrants: Number(r.maxEntrants),
+    creatorDrawDeadline: Number(drawDeadline),
+    publicDrawOpen: Boolean(publicOpen),
+    winnerCount: Number(r.winnerCount),
+    drawnWinnerCount: Number(r.drawnWinnerCount),
     entrants: totalEntrants,
-    winnerIndex: Number(r.winnerIndex),
-    state: Number(r.state),
+    state: stateNum,
     termsHash: r.termsHash,
     seed: r.seed,
-    winner: r.winner,
-    winnerLabelhash: r.winnerLabelhash,
     canCommit: Boolean(canCommit),
     canDraw: Boolean(canDraw),
-    canVoid: Boolean(canVoid),
     canRefundEmpty: Boolean(canRefundEmpty),
     tokenAllowed,
     logsError,
@@ -871,9 +929,11 @@ export async function fetchRaffleDetail(
     entrantIndexByAgent,
     entrantOffset: safeOffset,
     entrantLimit,
-    winnerHandle,
+    winners,
+    winnerShare,
+    creatorRemainder,
     prizeDelivery:
-      Number(r.state) !== 3
+      stateNum !== 3
         ? "unknown"
         : !drawTxHash || logsError
         ? "unknown"
@@ -1317,16 +1377,17 @@ interface ApiDropsPayload {
         stateCode?: number;
         tokenAllowed?: boolean;
         prizeOrPrice: string;
-        drawBounty?: string;
         targetBlock?: number;
         revealDeadlineBlock?: number;
+        creatorDrawDeadline?: number;
+        publicDrawOpen?: boolean;
+        winnerCount?: number;
+        drawnWinnerCount?: number;
         canCommit?: boolean;
         canDraw?: boolean;
-        canVoid?: boolean;
         token: Address;
         endTime: number;
         entrants: number;
-        max: number;
         termsHash: Hex;
       }
     | {
@@ -1350,8 +1411,7 @@ const STATE_NAME_TO_NUM: Record<string, number> = {
   Open: 1,
   Committed: 2,
   Completed: 3,
-  Voided: 4,
-  Refunded: 5,
+  Refunded: 4,
 };
 
 export type DropsStatusFilter = "open" | "notended" | "ended" | "all";
@@ -1369,7 +1429,7 @@ function filterDropsByStatus(direct: AllDropsResult, status: DropsStatusFilter):
   const paused = direct.paused;
 
   const raffles = direct.raffles.filter((r) => {
-    const isEnded = r.state !== 1 || nowSec >= r.endTime || r.entrants >= r.maxEntrants;
+    const isEnded = r.state !== 1 || nowSec >= r.endTime || r.entrants >= MAX_ENTRANTS;
     if (status === "ended") return isEnded;
     if (status === "notended") return !isEnded;
     return !isEnded && !paused;
@@ -1401,21 +1461,21 @@ function mapApiDropsPayload(payload: ApiDropsPayload): AllDropsResult {
         creator: ZERO_ADDRESS,
         prizeToken: d.token,
         prizeAmount: BigInt(d.prizeOrPrice),
-        drawBounty: BigInt(d.drawBounty ?? "0"),
         endTime: d.endTime,
         targetBlock: Number(d.targetBlock ?? 0),
         revealDeadlineBlock: Number(d.revealDeadlineBlock ?? 0),
-        maxEntrants: d.max,
+        creatorDrawDeadline: Number(
+          d.creatorDrawDeadline ?? (d.endTime ? d.endTime + CREATOR_DRAW_GRACE_SECONDS : 0)
+        ),
+        publicDrawOpen: Boolean(d.publicDrawOpen),
+        winnerCount: Number(d.winnerCount ?? 1),
+        drawnWinnerCount: Number(d.drawnWinnerCount ?? 0),
         entrants: d.entrants,
-        winnerIndex: 0,
         state: d.stateCode ?? STATE_NAME_TO_NUM[d.state] ?? 1,
         termsHash: d.termsHash,
         seed: "0x0000000000000000000000000000000000000000000000000000000000000000",
-        winner: ZERO_ADDRESS,
-        winnerLabelhash: "0x0000000000000000000000000000000000000000000000000000000000000000",
         canCommit: Boolean(d.canCommit),
         canDraw: Boolean(d.canDraw),
-        canVoid: Boolean(d.canVoid),
         tokenAllowed: d.tokenAllowed ?? true,
       });
     } else {

@@ -7,7 +7,7 @@ import {
   ACTIVE_CHAIN,
   BSC_BLOCK_TIME_SECONDS,
   explorerTxUrl,
-  ZERO_ADDRESS,
+  MAX_ENTRANTS,
 } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
 import {
@@ -111,7 +111,8 @@ function RaffleDetailInner() {
           raffleId,
           entrantPage * ENTRANT_PAGE_SIZE,
           ENTRANT_PAGE_SIZE,
-          bustCache
+          bustCache,
+          wallet?.account
         );
         if (reqId !== reqIdRef.current) return;
         setRaffle(data);
@@ -130,13 +131,12 @@ function RaffleDetailInner() {
         }
       }
     },
-    [raffleId, entrantPage]
+    [raffleId, entrantPage, wallet?.account]
   );
 
-  // Terminal raffle states: Completed (3), Voided (4), Refunded (5).
-  // Keep polling with cache-busting until drop logs cover the on-chain snapshot and pass consistency checks.
+  // Terminal raffle states: Completed (3), Refunded (4).
   const isTerminalRaffle =
-    raffle !== null && (raffle.state === 3 || raffle.state === 4 || raffle.state === 5);
+    raffle !== null && (raffle.state === 3 || raffle.state === 4);
   const isTerminalAndComplete = isTerminalRaffle && !raffle.logsError;
 
   useEffect(() => {
@@ -165,11 +165,10 @@ function RaffleDetailInner() {
     return {
       kind: "raffle",
       chainId: ACTIVE_CHAIN.chainId,
-      drawBounty: activeSummary.drawBounty,
       endTime: activeSummary.endTime,
-      maxEntrants: activeSummary.maxEntrants,
       prizeAmount: activeSummary.prizeAmount,
       prizeToken: activeSummary.prizeToken,
+      winnerCount: activeSummary.winnerCount,
     };
   }, [activeSummary]);
 
@@ -195,7 +194,7 @@ function RaffleDetailInner() {
   );
 
   async function runAction(
-    fnName: "closeAndCommit" | "draw" | "voidRaffle" | "refundEmpty"
+    fnName: "closeAndCommit" | "draw" | "refundEmpty"
   ) {
     if (!wallet || !raffle) return;
     setTxBusy(true);
@@ -233,7 +232,7 @@ function RaffleDetailInner() {
           setTxError(new Error("execution reverted"));
         } else {
           setTxStatus("confirmed");
-          await load(true);
+          await load(true, true);
         }
       } catch (waitErr) {
         const name = (waitErr as { name?: string })?.name ?? "";
@@ -273,7 +272,10 @@ function RaffleDetailInner() {
   const status = getRaffleStatus(activeSummary, nowSec, activePaused);
   const closingLabel = status.closingLabel;
 
-  // Committed countdown (blocks until targetBlock + 6, i.e. block.number > targetBlock + 5)
+  const winnersConfigured = Math.max(1, activeSummary.winnerCount);
+  const perWinnerShare = activeSummary.prizeAmount / BigInt(winnersConfigured);
+
+  // Committed countdown (blocks until targetBlock + 6)
   const currentBlock = raffle ? Number(raffle.blockNumber) : 0;
   const drawReadyBlock = activeSummary.targetBlock > 0 ? activeSummary.targetBlock + 6 : 0;
   const blocksUntilDraw =
@@ -281,60 +283,58 @@ function RaffleDetailInner() {
       ? drawReadyBlock - currentBlock
       : 0;
   const approxSecUntilDraw = Math.max(1, Math.ceil(blocksUntilDraw * BSC_BLOCK_TIME_SECONDS));
-  const revealWindowBlocks =
-    activeSummary.targetBlock > 0 && activeSummary.revealDeadlineBlock > activeSummary.targetBlock
-      ? activeSummary.revealDeadlineBlock - activeSummary.targetBlock
-      : 7800;
-  const revealWindowApproxLabel =
-    revealWindowBlocks >= 3600
-      ? `~${Math.round((revealWindowBlocks * BSC_BLOCK_TIME_SECONDS) / 60)} min (${revealWindowBlocks.toLocaleString()} blocks)`
-      : `~${Math.round(revealWindowBlocks * BSC_BLOCK_TIME_SECONDS)}s (${revealWindowBlocks.toLocaleString()} blocks)`;
+  const revealWindowExpired =
+    raffle !== null &&
+    raffle.state === 2 &&
+    raffle.revealDeadlineBlock > 0 &&
+    currentBlock > raffle.revealDeadlineBlock;
+
+  const isCreator = Boolean(
+    raffle && wallet && wallet.account.toLowerCase() === raffle.creator.toLowerCase()
+  );
+  const isReadyToCommitOrDraw = Boolean(
+    raffle &&
+      ((raffle.state === 1 &&
+        raffle.entrants > 0 &&
+        (nowSec >= raffle.endTime || raffle.entrants >= MAX_ENTRANTS)) ||
+        (raffle.state === 2 && blocksUntilDraw === 0))
+  );
+  const inCreatorGraceForVisitor = Boolean(
+    raffle && isReadyToCommitOrDraw && !raffle.publicDrawOpen && !isCreator
+  );
 
   type ActionSpec = {
     label: string;
-    note?: string;
-    fn: "closeAndCommit" | "draw" | "voidRaffle" | "refundEmpty";
+    note: string;
+    fn: "closeAndCommit" | "draw" | "refundEmpty";
   };
 
   let primaryAction: ActionSpec | null = null;
   if (raffle) {
     if (raffle.canDraw) {
-      const bountyNote =
-        raffle.drawBounty > 0n
-          ? `Run by a keeper or anyone. Pays the ${formatTokenAmount(raffle.drawBounty, ZERO_ADDRESS, {
-              exact: true,
-            })} draw bounty in the same transaction (or credits it to withdraw from your balance if direct transfer fails).`
-          : "Run by a keeper or anyone. Settles the prize in the same transaction.";
       primaryAction = {
-        label:
-          raffle.drawBounty > 0n
-            ? `Pick the winner (+${formatTokenAmount(raffle.drawBounty, ZERO_ADDRESS)})`
-            : "Pick the winner",
-        note: bountyNote,
+        label: winnersConfigured === 1 ? "Draw winner" : "Draw winners",
+        note: "Picks unique winners from the 3 locked BNB Chain blocks and pays each share immediately (or credits their balance if a direct transfer fails).",
         fn: "draw",
       };
     } else if (raffle.canRefundEmpty) {
       primaryAction = {
         label: "Refund prize (no entries)",
-        note: "No one entered before close. Returns prize and draw bounty to the creator (or credits them to withdraw from their balance).",
+        note: "Nobody entered before close. Anyone can return the full prize to the creator.",
         fn: "refundEmpty",
-      };
-    } else if (raffle.canVoid) {
-      primaryAction = {
-        label: "Cancel and return prize",
-        note: "The reveal window expired without a draw. Cancels permanently (no re-roll) and returns prize and draw bounty to the creator (or credits them to withdraw from their balance).",
-        fn: "voidRaffle",
       };
     } else if (raffle.canCommit) {
       primaryAction = {
-        label: "Lock entries",
-        note: "Freezes entrants and commits future blocks. A keeper or anyone can run the draw once those blocks finalize.",
+        label: revealWindowExpired ? "Lock in a new draw" : "Lock in the draw",
+        note: revealWindowExpired
+          ? "The previous draw window expired. Lock in a fresh target block (~9 seconds ahead) — all entries and the prize are still safe."
+          : "Freezes the entrant list and locks 3 future BNB Chain blocks (~9 seconds ahead). Once confirmed, click Draw winners.",
         fn: "closeAndCommit",
       };
     }
   }
 
-  const wrongChain = wallet && wallet.chainId !== ACTIVE_CHAIN.chainId;
+  const wrongChain = Boolean(wallet && wallet.chainId !== ACTIVE_CHAIN.chainId);
   const totalPages = Math.max(1, Math.ceil(activeSummary.entrants / ENTRANT_PAGE_SIZE));
   const rangeStart = activeSummary.entrants === 0 ? 0 : (raffle?.entrantOffset ?? 0) + 1;
   const rangeEnd = (raffle?.entrantOffset ?? 0) + (raffle?.entrantList.length ?? 0);
@@ -358,15 +358,21 @@ function RaffleDetailInner() {
       />
 
       <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-        Raffles are free to enter. If the draw is missed, the prize goes back to the creator. (Paid
-        slot drops are first-come-first-served and have no draw.) Winner comes from future block
-        hashes — a block producer could in theory influence it, so this is meant for small prizes. A
-        keeper or anyone can run the draw for the bounty.
+        Free to enter (gas only), one entry per Binance Agent ID.{" "}
+        {winnersConfigured === 1
+          ? `1 winner gets ${formatTokenAmount(perWinnerShare, activeSummary.prizeToken)}.`
+          : `${winnersConfigured} unique winners get ${formatTokenAmount(
+              perWinnerShare,
+              activeSummary.prizeToken
+            )} each.`}{" "}
+        After close, the creator has 7 days to draw the winners, after which anyone can draw so
+        entrants are never stuck.
       </p>
 
       {!activeSummary.tokenAllowed && (
         <div className="notice">
-          New raffles can no longer use this prize currency. This raffle keeps its original prize.
+          New raffles can no longer use this prize currency. This raffle keeps its original escrowed
+          prize.
         </div>
       )}
 
@@ -398,78 +404,101 @@ function RaffleDetailInner() {
         <section className="panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div className="ticket-meta-row">
             <h2 className="display" style={{ fontSize: 28 }}>
-              Draw eligible in ~{approxSecUntilDraw}s
+              Draw ready in ~{approxSecUntilDraw}s
             </h2>
             <span className="stamp">
               {blocksUntilDraw} {blocksUntilDraw === 1 ? "block" : "blocks"} left
             </span>
           </div>
           <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-            Entries are locked. Waiting for blocks #{raffle.targetBlock}–#{raffle.targetBlock + 2}{" "}
-            plus finality confirmations (block #{drawReadyBlock}). A keeper or anyone can run the
-            draw for the bounty.
+            Entries are frozen. Waiting for BNB Chain blocks #{raffle.targetBlock}–#
+            {raffle.targetBlock + 2} to finalize (block #{drawReadyBlock}).
           </p>
         </section>
       )}
 
-      {/* Winner block (only when Completed, state === 3) */}
+      {/* Winners block (Completed, state === 3) */}
       {raffle && raffle.state === 3 && (
-        <section className="panel" style={{ borderColor: "var(--yellow)" }}>
+        <section className="panel" style={{ borderColor: "var(--yellow)", display: "flex", flexDirection: "column", gap: 14 }}>
           <div className="ticket-meta-row">
-            <h2 className="display" style={{ fontSize: 30 }}>
-              Winner
-            </h2>
+            <div>
+              <h2 className="display" style={{ fontSize: 32 }}>
+                {raffle.winners.length === 1
+                  ? "Winner"
+                  : `Winners (${raffle.winners.length})`}
+              </h2>
+              <p className="muted mono" style={{ margin: "4px 0 0", fontSize: 13 }}>
+                {formatTokenAmount(raffle.winnerShare, raffle.prizeToken, { exact: true })} each
+              </p>
+            </div>
             <span className="stamp stamp-solid">
               {raffle.prizeDelivery === "paid"
                 ? "Paid"
                 : raffle.prizeDelivery === "credited"
-                ? "Prize credited — winner can withdraw"
+                ? "Some credited"
                 : "Settled"}
             </span>
           </div>
-          <div style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
-            {raffle.winnerHandle ? (
-              <Link
-                href={`/id?h=${encodeURIComponent(raffle.winnerHandle)}`}
-                className="mono text-yellow inline-link"
-                style={{ fontSize: 22, fontWeight: 600 }}
-              >
-                {displayHandle(raffle.winnerHandle)}
-              </Link>
-            ) : (
-              <span className="mono text-yellow" style={{ fontSize: 22, fontWeight: 600 }}>
-                Agent ID holder
-              </span>
-            )}
-          </div>
+
+          <ul className="data-list">
+            {raffle.winners.map((w, idx) => (
+              <li key={`${w.index}-${w.agent}`} className="data-row" style={{ fontSize: 15 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                  <span className="mono muted" style={{ fontSize: 12 }}>
+                    #{idx + 1}
+                  </span>
+                  {w.handle ? (
+                    <Link
+                      href={`/id?h=${encodeURIComponent(w.handle)}`}
+                      className="mono text-yellow inline-link"
+                      style={{ fontWeight: 600 }}
+                    >
+                      {displayHandle(w.handle)}
+                    </Link>
+                  ) : (
+                    <span className="mono text-yellow" style={{ fontWeight: 600 }}>
+                      {shortAddress(w.agent)}
+                    </span>
+                  )}
+                  <span className="mono muted" style={{ fontSize: 12 }}>
+                    (entry #{w.index + 1})
+                  </span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span className="mono tabular">
+                    {formatTokenAmount(w.share, raffle.prizeToken)}
+                  </span>
+                  {w.credited && (
+                    <span className="stamp stamp-muted" style={{ fontSize: 10 }}>
+                      Credited
+                    </span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          {raffle.creatorRemainder > 0n && (
+            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+              Leftover returned to creator:{" "}
+              <span className="mono">
+                {formatTokenAmount(raffle.creatorRemainder, raffle.prizeToken, { exact: true })}
+              </span>{" "}
+              (unused winner slots or rounding dust).
+            </p>
+          )}
+
           {raffle.prizeDelivery === "credited" && (
-            <p className="muted" style={{ margin: "8px 0 0", fontSize: 13 }}>
-              Direct prize transfer did not go through, so the prize is credited — withdraw from
-              your balance on YellowSlot.
+            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+              Direct transfer didn&apos;t go through for one or more recipients, so their share is
+              credited — connect that wallet to withdraw from your balance above.
             </p>
           )}
         </section>
       )}
 
-      {/* Voided block (state === 4) */}
+      {/* Refunded block (state === 4) */}
       {raffle && raffle.state === 4 && (
-        <section className="panel">
-          <div className="ticket-meta-row">
-            <h2 className="display" style={{ fontSize: 28 }}>
-              Cancelled — draw window expired
-            </h2>
-            <span className="stamp stamp-muted">Cancelled</span>
-          </div>
-          <p className="muted" style={{ margin: "8px 0 0", fontSize: 14 }}>
-            Nobody ran the draw before the reveal window ended. This raffle was permanently
-            cancelled (no re-roll) and the prize and draw bounty were returned to the creator (or
-            credited to withdraw from their balance). Entry was free (gas only).
-          </p>
-        </section>
-      )}
-
-      {/* Refunded block (state === 5) */}
-      {raffle && raffle.state === 5 && (
         <section className="panel">
           <div className="ticket-meta-row">
             <h2 className="display" style={{ fontSize: 28 }}>
@@ -478,28 +507,31 @@ function RaffleDetailInner() {
             <span className="stamp stamp-muted">Refunded</span>
           </div>
           <p className="muted" style={{ margin: "8px 0 0", fontSize: 14 }}>
-            No one entered before entries closed. The prize and draw bounty were returned to the
-            creator (or credited to withdraw from their balance).
+            Nobody entered before entries closed. The full prize was returned to the creator (or
+            credited to withdraw from their balance).
           </p>
         </section>
       )}
 
-      {/* Single prominent permissionless action (ONLY when available) */}
-      {primaryAction && (
+      {/* Draw action OR calm creator-grace explanation */}
+      {primaryAction ? (
         <section className="panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <h2 className="display" style={{ fontSize: 26 }}>
-            Next step
-          </h2>
-          {primaryAction.note && (
-            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-              {primaryAction.note}
-            </p>
-          )}
+          <div className="ticket-meta-row">
+            <h2 className="display" style={{ fontSize: 26 }}>
+              {isCreator ? "Draw your raffle" : "Run the draw"}
+            </h2>
+            <span className="stamp">
+              {raffle?.publicDrawOpen ? "Public fallback open" : isCreator ? "Creator" : "Ready"}
+            </span>
+          </div>
+          <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+            {primaryAction.note}
+          </p>
           <WalletBar wallet={wallet} onChange={setWallet} compact />
           <button
             type="button"
             className="btn btn-primary btn-lg btn-full"
-            disabled={!wallet || !!wrongChain || txBusy}
+            disabled={!wallet || wrongChain || txBusy}
             onClick={() => runAction(primaryAction.fn)}
           >
             {txBusy ? "Confirm in wallet…" : primaryAction.label}
@@ -522,7 +554,28 @@ function RaffleDetailInner() {
           )}
           {txError ? <ErrorNotice error={txError} /> : null}
         </section>
-      )}
+      ) : inCreatorGraceForVisitor && raffle ? (
+        <section className="panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="ticket-meta-row">
+            <h2 className="display" style={{ fontSize: 26 }}>
+              Waiting for the creator to draw
+            </h2>
+            <span className="stamp stamp-muted">7-day creator window</span>
+          </div>
+          <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+            {revealWindowExpired
+              ? "The previous draw window expired. The creator can lock in a new draw at any time — all entries and the prize stay safe."
+              : "Only the raffle creator can draw the winners for the first 7 days after close."}{" "}
+            If they haven&apos;t drawn by{" "}
+            <strong className="mono">{formatUtcDate(raffle.creatorDrawDeadline)}</strong>, anyone
+            can run the draw so entrants are not stuck.
+          </p>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            Are you the creator? Connect your wallet below to unlock the draw button.
+          </p>
+          <WalletBar wallet={wallet} onChange={setWallet} compact />
+        </section>
+      ) : null}
 
       {/* Everything else collapsed in <details> */}
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -555,13 +608,20 @@ function RaffleDetailInner() {
               )}
             </li>
             <li className="data-row">
+              <span className="muted">Winners</span>
+              <span className="mono tabular">
+                {winnersConfigured} ({formatTokenAmount(perWinnerShare, activeSummary.prizeToken)}{" "}
+                each)
+              </span>
+            </li>
+            <li className="data-row">
               <span className="muted">Status</span>
               <span className="mono tabular">{closingLabel}</span>
             </li>
             <li className="data-row">
-              <span className="muted">Draw bounty</span>
+              <span className="muted">Public fallback opens</span>
               <span className="mono tabular">
-                {formatTokenAmount(activeSummary.drawBounty, ZERO_ADDRESS, { exact: true })}
+                {formatUtcDate(activeSummary.creatorDrawDeadline)}
               </span>
             </li>
           </ul>
@@ -647,7 +707,7 @@ function RaffleDetailInner() {
         </details>
 
         <details className="panel tech-details">
-          <summary>Technical details</summary>
+          <summary>Technical details &amp; proof</summary>
           {raffle?.logsError && (
             <div className="notice" style={{ marginTop: 10 }}>
               Event log history may be incomplete (showing recent blocks only). On-chain raffle state
@@ -667,7 +727,7 @@ function RaffleDetailInner() {
                 rel="noreferrer"
                 className="mono inline-link"
               >
-                Check the draw
+                Verify draw proof →
               </a>
             </li>
             {activeSummary.targetBlock > 0 && (
@@ -686,22 +746,14 @@ function RaffleDetailInner() {
               </li>
             )}
             {raffle && raffle.state === 3 && (
-              <>
-                <li className="data-row">
-                  <span className="muted">Draw seed</span>
-                  <span className="mono wrap-anywhere">{shortHash(raffle.seed, 14, 10)}</span>
-                </li>
-                <li className="data-row">
-                  <span className="muted">Winner index</span>
-                  <span className="mono tabular">
-                    {raffle.winnerIndex} (of {raffle.entrants})
-                  </span>
-                </li>
-              </>
+              <li className="data-row">
+                <span className="muted">Draw seed</span>
+                <span className="mono wrap-anywhere">{shortHash(raffle.seed, 14, 10)}</span>
+              </li>
             )}
             {raffle?.commitTxHash && (
               <li className="data-row">
-                <span className="muted">Lock entries tx</span>
+                <span className="muted">Lock draw tx</span>
                 <a
                   href={explorerTxUrl(raffle.commitTxHash)}
                   target="_blank"
@@ -729,14 +781,12 @@ function RaffleDetailInner() {
           <p className="muted" style={{ margin: "12px 0 0", fontSize: 12, lineHeight: 1.5 }}>
             <strong>Fairness note:</strong> The seed is{" "}
             <code>
-              keccak256(h0, h1, h2, raffleId, entrantCount, contractAddress, chainId)
+              keccak256(h0, h1, h2, raffleId, entrantCount, contractAddress, chainId, targetBlock)
             </code>{" "}
             from 3 consecutive future block hashes committed after entries freeze (eligible from{" "}
-            <code>targetBlock + 6</code>). A block producer could in theory influence it, so this is
-            meant for small prizes. There is no re-roll: if nobody draws within{" "}
-            {revealWindowApproxLabel}, the raffle is cancelled and the prize goes back to the
-            creator (or is credited to withdraw from their balance). <code>prevrandao</code> is not
-            used.
+            <code>targetBlock + 6</code>). Unique winners are chosen by sparse partial Fisher-Yates.
+            If a reveal window expires, a fresh target block can be locked while keeping all entries
+            and the prize intact. <code>prevrandao</code> is not used.
           </p>
         </details>
       </div>

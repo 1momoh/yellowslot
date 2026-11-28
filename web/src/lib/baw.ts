@@ -201,15 +201,13 @@ export function buildClaimSlotBaw(
 export function buildCreateRaffleBaw(input: {
   prizeToken: Address;
   prizeAmountWei: bigint;
-  drawBountyWei: bigint;
   endTime: number;
-  maxEntrants: number;
+  winnerCount: number;
   termsHash: Hex;
   fromAddress?: string;
   chain?: ChainConfig;
 }): BawCommandBundle {
   assertSafeAmount(input.prizeAmountWei, "Prize amount");
-  assertSafeAmount(input.drawBountyWei, "Draw bounty");
   const chain = input.chain ?? ACTIVE_CHAIN;
   const from = sanitizeFromAddress(input.fromAddress);
   const bawSupported = isBawLive(chain);
@@ -222,15 +220,12 @@ export function buildCreateRaffleBaw(input: {
       input.prizeToken,
       input.prizeAmountWei,
       BigInt(input.endTime),
-      input.maxEntrants,
+      input.winnerCount,
       input.termsHash,
-      input.drawBountyWei,
     ],
   });
 
-  const valueWei = isNative
-    ? (input.prizeAmountWei + input.drawBountyWei).toString()
-    : input.drawBountyWei.toString();
+  const valueWei = isNative ? input.prizeAmountWei.toString() : "0";
 
   const executeCmd = `baw contract-call execute --requestId <REQUEST_ID> --json`;
   const bawTo = bawSupported ? chain.yellowSlotAddress : "<YELLOWSLOT_MAINNET>";
@@ -240,13 +235,16 @@ export function buildCreateRaffleBaw(input: {
     ? buildExactApproveStep(input.prizeToken, input.prizeAmountWei, from, chain, bawSupported)
     : undefined;
 
+  const winnersLabel =
+    input.winnerCount === 1 ? "1 winner" : `${input.winnerCount} winners`;
+
   const agentPrompt = bawSupported
     ? isNative
-      ? `On BSC mainnet chain ${chain.bawChainId}, call createRaffle on ${chain.yellowSlotAddress} from my Agent ID wallet ${from} with value ${valueWei} wei (prize ${input.prizeAmountWei.toString()} wei + draw bounty ${input.drawBountyWei.toString()} wei) and calldata ${calldata}. Terms hash: ${input.termsHash}. First run baw contract-call preview, show me parsedTx, simulationResult, value, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
-      : `On BSC mainnet chain ${chain.bawChainId}, create an ERC-20 prize raffle on ${chain.yellowSlotAddress} from my Agent ID wallet ${from}. Step 1: check ERC-20 allowance of ${input.prizeToken} for ${chain.yellowSlotAddress}; if below ${input.prizeAmountWei.toString()} raw units, approve ONLY the exact prize amount (${input.prizeAmountWei.toString()} raw units, never unlimited) using baw contract-call preview, show me the preview, wait for my explicit confirmation, then execute and wait for on-chain confirmation. Step 2: call createRaffle on ${chain.yellowSlotAddress} with value ${valueWei} wei (draw bounty) and calldata ${calldata} (termsHash ${input.termsHash}) using baw contract-call preview first, show me the preview, and only execute after I explicitly confirm.`
+      ? `On BSC mainnet chain ${chain.bawChainId}, call createRaffle (${winnersLabel}) on ${chain.yellowSlotAddress} from my Agent ID wallet ${from} with value ${valueWei} wei (prize ${input.prizeAmountWei.toString()} wei, no draw bounty) and calldata ${calldata}. Terms hash: ${input.termsHash}. First run baw contract-call preview, show me parsedTx, simulationResult, value, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+      : `On BSC mainnet chain ${chain.bawChainId}, create an ERC-20 prize raffle (${winnersLabel}) on ${chain.yellowSlotAddress} from my Agent ID wallet ${from}. Step 1: check ERC-20 allowance of ${input.prizeToken} for ${chain.yellowSlotAddress}; if below ${input.prizeAmountWei.toString()} raw units, approve ONLY the exact prize amount (${input.prizeAmountWei.toString()} raw units, never unlimited) using baw contract-call preview, show me the preview, wait for my explicit confirmation, then execute and wait for on-chain confirmation. Step 2: call createRaffle on ${chain.yellowSlotAddress} with value 0 and calldata ${calldata} (termsHash ${input.termsHash}) using baw contract-call preview first, show me the preview, and only execute after I explicitly confirm.`
     : isNative
-    ? `Create a YellowSlot raffle on BNB Smart Chain Testnet (chain ${chain.chainId}) from my wallet ${from}: call createRaffle on ${chain.yellowSlotAddress} with value ${valueWei} wei (prize ${input.prizeAmountWei.toString()} wei + draw bounty ${input.drawBountyWei.toString()} wei) and calldata ${calldata}. Terms hash: ${input.termsHash}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, total value, and estimated gas fee, then wait for my explicit approval before sending.`
-    : `Create a YellowSlot ERC-20 raffle on BNB Smart Chain Testnet (chain ${chain.chainId}) from my wallet ${from}. Step 1: approve ONLY the exact prize amount (${input.prizeAmountWei.toString()} raw units, never unlimited) on ${input.prizeToken} for spender ${chain.yellowSlotAddress} (value 0) and wait for confirmation. Step 2: call createRaffle on ${chain.yellowSlotAddress} with value ${valueWei} wei (draw bounty) and calldata ${calldata} (termsHash ${input.termsHash}). On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me each transaction's network, destination, amount, and estimated gas fee, then wait for my explicit approval before each send.`;
+    ? `Create a YellowSlot raffle (${winnersLabel}) on BNB Smart Chain Testnet (chain ${chain.chainId}) from my wallet ${from}: call createRaffle on ${chain.yellowSlotAddress} with value ${valueWei} wei and calldata ${calldata}. Terms hash: ${input.termsHash}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, total value, and estimated gas fee, then wait for my explicit approval before sending.`
+    : `Create a YellowSlot ERC-20 raffle (${winnersLabel}) on BNB Smart Chain Testnet (chain ${chain.chainId}) from my wallet ${from}. Step 1: approve ONLY the exact prize amount (${input.prizeAmountWei.toString()} raw units, never unlimited) on ${input.prizeToken} for spender ${chain.yellowSlotAddress} (value 0) and wait for confirmation. Step 2: call createRaffle on ${chain.yellowSlotAddress} with value 0 and calldata ${calldata} (termsHash ${input.termsHash}). On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me each transaction's network, destination, amount, and estimated gas fee, then wait for my explicit approval before each send.`;
 
   return {
     bawSupported,

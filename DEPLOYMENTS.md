@@ -1,7 +1,33 @@
+# Deployments
+
+## BSC mainnet (chain 56), 28 Nov 2026 — raffle v2 (current)
+
+- YellowSlot (v2): 0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B — https://bscscan.com/address/0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B#code
+- Deploy tx 0x771340dc69dae85d2c7389fcc8cec1165cc6fa7229c7da48fb0bc31dc94c54c0, block 136251037, 3,607,646 gas at 0.05 gwei
+- Verified: BscScan (see code tab) and Sourcify exact match (creation + runtime) — https://repo.sourcify.dev/56/0xCCdB8732cCb32dd41436DE97A80ef835b7bC409B
+- Registry 0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F, USDT allowlisted 0x55d398326f99059fF775485246999027B3197955, operator 0x031d61cdD18571B9eE034F2d8Ab39E47E0138A8b, commit delay 20, EIP-2935 history, reveal window 7800, MAX_WINNERS 100, CREATOR_DRAW_GRACE 7 days
+- Site: https://yellowslot.pages.dev points at this contract
+
+## BSC testnet (chain 97), 28 Nov 2026 — raffle v2
+
+- YellowSlot (v2): 0xf5eBb2fa8e43428bbD4C56cF5673A2815883Af6A — https://testnet.bscscan.com/address/0xf5eBb2fa8e43428bbD4C56cF5673A2815883Af6A#code
+- Deploy tx 0xd91e58181044049d646e455c839bc2ba1ada77cead14b7a2df234130a93704f6, block 145381985
+- Sourcify exact match — https://repo.sourcify.dev/97/0xf5eBb2fa8e43428bbD4C56cF5673A2815883Af6A
+- Reuses mock Agent ID registry 0x9fB7794978a72f0F4E21041b11dB07b793d0e217 (operator 0x1bc4e14b400058000534b27e7952DfA0989205eD)
+- End-to-end raffle #1 (0.001 tBNB, 2 winners, both entrants won 0.0005 tBNB each): create 0x7fe95e12d43cebbf67cce63ccd345032713b7762ad717da6a8e8dbb037fc9ed4, enter 0x9c5383875d5386e0af54ee118e5a176f18aad7a14253dc920809ac68e979159e and 0x6c563ff18fbcf53eccabfc7c7241db946f8adf1506fbebfbf083e6fad0b42d2f, closeAndCommit 0xcec02e1101724df0bf9628cf2efe5b04583c06ba801cd68484ba081d1b752aea, draw 0x19ab01899ebbf303494503961721fc89dd343a6dbe3a6f042400247b1da37e2b
+
+## Unused mainnet deploy, 28 Nov 2026
+
+- 0xE9fDeC2FF1B66FC181Ee9A99F00dB20cA6429B31 (tx 0x26e8875158c3a2e322011c33c7000526ef08cfbc3e3ec24152ca122a20901019, block 136250654) was broadcast with the wrong operator and is not used. Left on-chain, not referenced by the site.
+
 # YellowSlot deployments
 
-## BSC MAINNET (chain 56), 23 Nov 2026: LIVE
-- YellowSlot: 0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af — https://bscscan.com/address/0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af#code
+## BSC MAINNET (chain 56) — v2 raffle contract (TBD)
+- Multi-winner raffles (1–100 winners), no draw bounty, 7-day creator draw grace with public fallback, recommit on expired reveal (no voiding).
+- New mainnet address TBD at deploy.
+
+## BSC MAINNET (chain 56), 23 Nov 2026 — previous immutable v1 contract (left untouched)
+- YellowSlot (v1): 0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af — https://bscscan.com/address/0xD0196DaA5c4Bc2FcA8c3aCF3F72d0B509567f6af#code
 - Deploy tx 0x5cb62d51a7b3fcee4418a6ca9801645edc109fd1211051ca64076612583c604a, block 135312612, 3,500,905 gas at 0.05 gwei = 0.000175 BNB
 - Source: BscScan verified (YellowSlot, solc 0.8.24); Sourcify exact match (creation + runtime).
 - Constructor: real Agent ID registry 0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F, operator = deployer 0x031d61cdD18571B9eE034F2d8Ab39E47E0138A8b, initial token USDT 0x55d398326f99059fF775485246999027B3197955, commit delay 20, EIP-2935 history (reveal window 7,800).

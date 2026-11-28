@@ -34,8 +34,15 @@ export function DropRow({
     ? "Free"
     : formatTokenAmount(drop.price, drop.payToken);
 
+  const winners = isRaffle ? Math.max(1, drop.winnerCount) : 0;
+  const valueSubText = isRaffle
+    ? winners === 1
+      ? "1 winner"
+      : `${winners} winners · ${formatTokenAmount(drop.prizeAmount / BigInt(winners), drop.prizeToken)} ea`
+    : null;
+
   const capacityText = isRaffle
-    ? `${drop.entrants} / ${drop.maxEntrants} in`
+    ? `${drop.entrants} ${drop.entrants === 1 ? "in" : "in"}`
     : `${Math.max(0, drop.maxSlots - drop.claimedCount)} / ${drop.maxSlots} left`;
 
   const title =
@@ -65,6 +72,11 @@ export function DropRow({
         <span className={isRaffle || drop.price === 0n ? "text-yellow" : ""}>
           {valueText}
         </span>
+        {valueSubText && (
+          <span className="muted" style={{ fontSize: 11, fontWeight: 400 }}>
+            {valueSubText}
+          </span>
+        )}
       </div>
 
       <div className="drop-row-countdown mono tabular">

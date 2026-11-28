@@ -1,16 +1,15 @@
 import { keccak256, type Hex } from "viem";
-import { MAX_DRAW_BOUNTY_WEI, MIN_DRAW_BOUNTY_WEI } from "./config";
+import { MAX_WINNERS } from "./config";
 
 export interface RaffleTermsDoc {
   chainId: string;
   description: string;
-  drawBounty: string;
   endTime: string;
-  maxEntrants: string;
   prizeAmount: string;
   prizeToken: string;
   schema: "ys-terms/1";
-  winnerMethod: "future-blockhash-v1";
+  winnerCount: string;
+  winnerMethod: "future-blockhash-v2";
 }
 
 export interface SlotTermsDoc {
@@ -29,11 +28,10 @@ export type ExpectedTermsFields =
   | {
       kind: "raffle";
       chainId: number;
-      drawBounty: bigint;
       endTime: number;
-      maxEntrants: number;
       prizeAmount: bigint;
       prizeToken: string;
+      winnerCount: number;
     }
   | {
       kind: "slot";
@@ -65,22 +63,20 @@ export function canonicalizeJson(value: unknown): string {
 export function buildRaffleTerms(input: {
   chainId: number;
   description: string;
-  drawBountyWei: bigint;
   endTime: number;
-  maxEntrants: number;
   prizeAmountWei: bigint;
   prizeToken: string;
+  winnerCount: number;
 }): { doc: RaffleTermsDoc; canonical: string; hash: Hex } {
   const doc: RaffleTermsDoc = {
     chainId: String(input.chainId),
     description: input.description.trim(),
-    drawBounty: input.drawBountyWei.toString(),
     endTime: String(input.endTime),
-    maxEntrants: String(input.maxEntrants),
     prizeAmount: input.prizeAmountWei.toString(),
     prizeToken: input.prizeToken.toLowerCase(),
     schema: "ys-terms/1",
-    winnerMethod: "future-blockhash-v1",
+    winnerCount: String(input.winnerCount),
+    winnerMethod: "future-blockhash-v2",
   };
   const canonical = canonicalizeJson(doc);
   const hash = hashTermsString(canonical);
@@ -199,9 +195,8 @@ function validateTermsDocument(
     }
 
     if (expected.kind === "raffle") {
-      if (parsed.winnerMethod !== "future-blockhash-v1") diffs.push("winnerMethod");
-      if (parsed.drawBounty !== expected.drawBounty.toString()) diffs.push("drawBounty");
-      if (parsed.maxEntrants !== String(expected.maxEntrants)) diffs.push("maxEntrants");
+      if (parsed.winnerMethod !== "future-blockhash-v2") diffs.push("winnerMethod");
+      if (parsed.winnerCount !== String(expected.winnerCount)) diffs.push("winnerCount");
       if (parsed.prizeAmount !== expected.prizeAmount.toString()) diffs.push("prizeAmount");
       if (
         typeof parsed.prizeToken !== "string" ||
@@ -209,6 +204,8 @@ function validateTermsDocument(
       ) {
         diffs.push("prizeToken");
       }
+      if ("drawBounty" in parsed) diffs.push("drawBounty");
+      if ("maxEntrants" in parsed) diffs.push("maxEntrants");
     } else {
       if (parsed.maxSlots !== String(expected.maxSlots)) diffs.push("maxSlots");
       if (parsed.price !== expected.price.toString()) diffs.push("price");
@@ -221,17 +218,18 @@ function validateTermsDocument(
     }
   } else {
     // Generic schema scalar check when no expected drop fields are supplied
-    const drawBountyValid =
-      typeof parsed.drawBounty === "string" &&
-      /^(0|[1-9]\d*)$/.test(parsed.drawBounty) &&
-      BigInt(parsed.drawBounty) >= MIN_DRAW_BOUNTY_WEI &&
-      BigInt(parsed.drawBounty) <= MAX_DRAW_BOUNTY_WEI;
+    const winnerCountValid =
+      typeof parsed.winnerCount === "string" &&
+      /^[1-9]\d*$/.test(parsed.winnerCount) &&
+      Number(parsed.winnerCount) >= 1 &&
+      Number(parsed.winnerCount) <= MAX_WINNERS;
     const isRaffleShape =
-      typeof parsed.maxEntrants === "string" &&
+      winnerCountValid &&
       typeof parsed.prizeAmount === "string" &&
       typeof parsed.prizeToken === "string" &&
-      drawBountyValid &&
-      parsed.winnerMethod === "future-blockhash-v1";
+      parsed.winnerMethod === "future-blockhash-v2" &&
+      !("drawBounty" in parsed) &&
+      !("maxEntrants" in parsed);
     const isSlotShape =
       typeof parsed.maxSlots === "string" &&
       typeof parsed.price === "string" &&

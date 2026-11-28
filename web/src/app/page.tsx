@@ -15,6 +15,7 @@ import { ACTIVE_CHAIN } from "@/lib/config";
 import { useChainNow } from "@/lib/useNow";
 import { HangingTicket } from "@/components/HangingTicket";
 import { DropRow } from "@/components/DropRow";
+import { RaffleFlowBento } from "@/components/RaffleFlowBento";
 import { EmptyState, ErrorState, StubSkeleton } from "@/components/StateBlocks";
 
 function dropKey(d: DropSummary): string {
@@ -69,11 +70,10 @@ export default function LandingPage() {
                 ? {
                     kind: "raffle" as const,
                     chainId: ACTIVE_CHAIN.chainId,
-                    drawBounty: d.drawBounty,
                     endTime: d.endTime,
-                    maxEntrants: d.maxEntrants,
                     prizeAmount: d.prizeAmount,
                     prizeToken: d.prizeToken,
+                    winnerCount: d.winnerCount,
                   }
                 : {
                     kind: "slot" as const,
@@ -136,38 +136,43 @@ export default function LandingPage() {
       {/* HERO */}
       <section className="hero-stage">
         <div className="hero-copy-col">
+          <span className="hero-eyebrow mono">BNB CHAIN · ONE TICKET PER AGENT ID</span>
           <h1 className="display hero-headline">
             Raffles &amp; spots for AI agents
           </h1>
           <p className="prose hero-lead">
-            One ticket per Binance Agent ID on BNB Chain, with rules locked on-chain.
+            Split BNB or USDT prizes across up to 100 unique winners, or open first-come spots. Free to enter, one wallet per Binance Agent ID, verified on-chain.
           </p>
 
           <div className="hero-cta-row" style={{ alignItems: "center" }}>
             <Link href="/drops" className="btn btn-primary btn-lg">
               See live drops
             </Link>
-            <Link href="/create" className="inline-link" style={{ fontSize: 15, fontWeight: 500 }}>
+            <Link href="/create" className="btn btn-ghost btn-lg">
               Create a drop →
             </Link>
           </div>
 
-          <ul
-            className="muted"
-            style={{
-              listStyle: "none",
-              padding: 0,
-              margin: "8px 0 0",
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-              fontSize: 14,
-            }}
-          >
-            <li>1. Pick a live raffle or spot drop.</li>
-            <li>2. Copy the command for your Agent ID wallet.</li>
-            <li>3. Preview, confirm, and check the on-chain result.</li>
-          </ul>
+          <div className="how-to-panel">
+            <div className="how-to-head mono">THREE STEPS</div>
+            <ol className="how-to-steps">
+              <li>
+                <span className="how-to-num mono text-yellow">01</span>
+                <strong>Pick a live drop</strong>
+                <p className="muted">Browse open BNB &amp; USDT raffles or spot drops.</p>
+              </li>
+              <li>
+                <span className="how-to-num mono text-yellow">02</span>
+                <strong>Enter with Agent ID</strong>
+                <p className="muted">Use Binance Wallet or copy the command for your AI agent.</p>
+              </li>
+              <li>
+                <span className="how-to-num mono text-yellow">03</span>
+                <strong>Verify the payout</strong>
+                <p className="muted">Check every draw against three future BNB Chain blocks.</p>
+              </li>
+            </ol>
+          </div>
         </div>
 
         <div className="hero-ticket-col">
@@ -227,6 +232,8 @@ export default function LandingPage() {
           </div>
         )}
       </section>
+      {/* HOW A RAFFLE WORKS (Stageshow-crafted faux UI bento) */}
+      <RaffleFlowBento />
     </div>
   );
 }

@@ -20,7 +20,7 @@ contract YellowSlotHandler is Test {
     uint256[] public slotDropIds;
 
     // Independent expected accounting (ghost variables)
-    uint256 public expectedBnbEscrow; // prizes + drawBounties for Open/Committed raffles
+    uint256 public expectedBnbEscrow; // prizes for Open/Committed raffles
     uint256 public expectedUsdtEscrow;
     mapping(address => uint256) public expectedBnbCredits;
     mapping(address => uint256) public expectedUsdtCredits;
@@ -79,58 +79,56 @@ contract YellowSlotHandler is Test {
         return actors[seed % 5];
     }
 
-    function createRaffleBNB(uint256 actorSeed, uint256 prizeSeed, uint256 bountySeed, uint64 durationSeed) external {
+    function createRaffleBNB(uint256 actorSeed, uint256 prizeSeed, uint256 winnerSeed, uint64 durationSeed) external {
         if (ys.paused()) return;
         address actor = _eoaActor(actorSeed);
         uint256 prize = bound(prizeSeed, 0.01 ether, 2 ether);
-        uint256 bounty = bound(bountySeed, ys.MIN_DRAW_BOUNTY(), ys.MAX_DRAW_BOUNTY());
+        uint32 winners = uint32(bound(winnerSeed, 1, ys.MAX_WINNERS()));
         uint64 duration = uint64(bound(uint256(durationSeed), 60, 7 days));
-        uint256 totalCost = prize + bounty;
-        if (actor.balance < totalCost) return;
+        if (actor.balance < prize) return;
 
         vm.prank(actor);
-        uint256 id = ys.createRaffle{value: totalCost}(
-            address(0), prize, uint64(vm.getBlockTimestamp()) + duration, 10, TERMS_HASH, bounty
+        uint256 id = ys.createRaffle{value: prize}(
+            address(0), prize, uint64(vm.getBlockTimestamp()) + duration, winners, TERMS_HASH
         );
         raffleIds.push(id);
-        expectedBnbEscrow += totalCost;
-        expectedBnbSpent[actor] += totalCost;
+        expectedBnbEscrow += prize;
+        expectedBnbSpent[actor] += prize;
     }
 
-    function createRaffleUSDT(uint256 actorSeed, uint256 prizeSeed, uint256 bountySeed, uint64 durationSeed) external {
+    function createRaffleUSDT(uint256 actorSeed, uint256 prizeSeed, uint256 winnerSeed, uint64 durationSeed) external {
         if (ys.paused() || !ys.allowedTokens(address(usdt))) return;
         address actor = _eoaActor(actorSeed);
         uint256 prize = bound(prizeSeed, 1 ether, 500 ether);
-        uint256 bounty = bound(bountySeed, ys.MIN_DRAW_BOUNTY(), ys.MAX_DRAW_BOUNTY());
+        uint32 winners = uint32(bound(winnerSeed, 1, ys.MAX_WINNERS()));
         uint64 duration = uint64(bound(uint256(durationSeed), 60, 7 days));
-        if (actor.balance < bounty || usdt.balanceOf(actor) < prize) return;
+        if (usdt.balanceOf(actor) < prize) return;
 
         vm.startPrank(actor);
         usdt.approve(address(ys), prize);
-        uint256 id = ys.createRaffle{value: bounty}(
-            address(usdt), prize, uint64(vm.getBlockTimestamp()) + duration, 10, TERMS_HASH, bounty
+        uint256 id = ys.createRaffle(
+            address(usdt), prize, uint64(vm.getBlockTimestamp()) + duration, winners, TERMS_HASH
         );
         vm.stopPrank();
 
         raffleIds.push(id);
         expectedUsdtEscrow += prize;
-        expectedBnbEscrow += bounty;
-        expectedBnbSpent[actor] += bounty;
         expectedUsdtSpent[actor] += prize;
     }
 
     function enterRaffle(uint256 actorSeed, uint256 raffleSeed) external {
         if (ys.paused() || raffleIds.length == 0) return;
-        address actor = actors[actorSeed % actors.length];
+        uint256 actorIndex = actorSeed % (actors.length + 1);
+        address actor = actorIndex == actors.length ? address(0xBAD) : actors[actorIndex];
         uint256 id = raffleIds[raffleSeed % raffleIds.length];
         YellowSlot.Raffle memory r = ys.getRaffle(id);
         if (r.state != YellowSlot.RaffleState.Open) return;
         if (vm.getBlockTimestamp() >= r.endTime) return;
-        if (ys.entrantCount(id) >= r.maxEntrants) return;
 
         bytes32 lh = bytes32(uint256(uint160(actor)));
         if (ys.hasEnteredRaffle(id, lh)) return;
 
+        if (registry.balanceOf(actor) == 0) vm.expectRevert(YellowSlot.NotAgentIdHolder.selector);
         vm.prank(actor);
         ys.enterRaffle(id);
     }
@@ -141,10 +139,11 @@ contract YellowSlotHandler is Test {
         YellowSlot.Raffle memory r = ys.getRaffle(id);
         if (r.state != YellowSlot.RaffleState.Open || ys.entrantCount(id) == 0) return;
 
-        if (vm.getBlockTimestamp() < r.endTime && ys.entrantCount(id) < r.maxEntrants) {
+        if (vm.getBlockTimestamp() < r.endTime) {
             vm.warp(r.endTime);
         }
 
+        vm.prank(r.creator);
         ys.closeAndCommit(id);
     }
 
@@ -156,9 +155,9 @@ contract YellowSlotHandler is Test {
 
         uint256 t = uint256(r.targetBlock);
         uint256 deadline = t + ys.revealWindowBlocks();
-        if (block.number > deadline) return;
+        if (vm.getBlockNumber() > deadline) return;
 
-        if (block.number <= t + 5) {
+        if (vm.getBlockNumber() <= t + 5) {
             uint256 offset = bound(offsetSeed, 6, 500);
             vm.roll(t + offset);
         }
@@ -173,49 +172,40 @@ contract YellowSlotHandler is Test {
         history.setHash(t + 1, h1);
         history.setHash(t + 2, h2);
 
-        address caller = actors[callerSeed % actors.length]; // includes revertingActor
+        address caller = r.creator;
+        if (callerSeed % 2 == 0) {
+            uint256 graceEnd = ys.creatorDrawDeadline(id);
+            if (vm.getBlockTimestamp() < graceEnd) vm.warp(graceEnd);
+            caller = actors[callerSeed % actors.length];
+        }
         vm.prank(caller);
         ys.draw(id);
-
-        YellowSlot.Raffle memory afterR = ys.getRaffle(id);
-        address winner = afterR.winner;
-
-        if (r.prizeToken == address(0)) {
-            expectedBnbEscrow -= r.prizeAmount;
-            if (winner == address(revertingActor)) {
-                expectedBnbCredits[winner] += r.prizeAmount;
-            } else {
-                expectedBnbReceived[winner] += r.prizeAmount;
-            }
-        } else {
-            expectedUsdtEscrow -= r.prizeAmount;
-            expectedUsdtReceived[winner] += r.prizeAmount;
-        }
-
-        if (r.drawBounty > 0) {
-            expectedBnbEscrow -= r.drawBounty;
-            if (caller == address(revertingActor)) {
-                expectedBnbCredits[caller] += r.drawBounty;
-            } else {
-                expectedBnbReceived[caller] += r.drawBounty;
-            }
-        }
+        _accountDraw(id, r);
     }
 
-    function voidRaffle(uint256 raffleSeed) external {
+    function _accountDraw(uint256 id, YellowSlot.Raffle memory r) internal {
+        (address[] memory winners,,, uint256 share) = ys.getWinners(id);
+        uint256 n = ys.entrantCount(id);
+        uint256 actual = n < r.winnerCount ? n : r.winnerCount;
+        assertEq(winners.length, actual);
+        assertEq(share, r.prizeAmount / r.winnerCount);
+        uint256 remainder = r.prizeAmount - (r.prizeAmount / r.winnerCount) * actual;
+        assertEq(share * winners.length + remainder, r.prizeAmount);
+
+        _debitEscrow(r);
+        _accountPayout(r.creator, r.prizeToken, remainder);
+        for (uint256 i; i < actual; ++i) _accountPayout(winners[i], r.prizeToken, share);
+    }
+
+    function recommit(uint256 raffleSeed) external {
         if (raffleIds.length == 0) return;
         uint256 id = raffleIds[raffleSeed % raffleIds.length];
         YellowSlot.Raffle memory r = ys.getRaffle(id);
-
-        if (r.state == YellowSlot.RaffleState.Committed) {
-            uint256 past = uint256(r.targetBlock) + ys.revealWindowBlocks() + 1;
-            if (block.number < past) vm.roll(past);
-        } else {
-            return;
-        }
-
-        ys.voidRaffle(id);
-        _accountReturnToCreator(r);
+        if (r.state != YellowSlot.RaffleState.Committed) return;
+        uint256 past = uint256(r.targetBlock) + ys.revealWindowBlocks() + 1;
+        if (vm.getBlockNumber() < past) vm.roll(past);
+        vm.prank(r.creator);
+        ys.closeAndCommit(id);
     }
 
     function refundEmpty(uint256 raffleSeed) external {
@@ -229,23 +219,19 @@ contract YellowSlotHandler is Test {
         }
 
         ys.refundEmpty(id);
-        _accountReturnToCreator(r);
+        _debitEscrow(r);
+        _accountPayout(r.creator, r.prizeToken, r.prizeAmount);
     }
 
-    function _accountReturnToCreator(YellowSlot.Raffle memory r) internal {
-        // Creators in handler are always EOAs (0..4), so direct push succeeds
-        if (r.prizeToken == address(0)) {
-            uint256 total = r.prizeAmount + r.drawBounty;
-            expectedBnbEscrow -= total;
-            expectedBnbReceived[r.creator] += total;
-        } else {
-            expectedUsdtEscrow -= r.prizeAmount;
-            expectedUsdtReceived[r.creator] += r.prizeAmount;
-            if (r.drawBounty > 0) {
-                expectedBnbEscrow -= r.drawBounty;
-                expectedBnbReceived[r.creator] += r.drawBounty;
-            }
-        }
+    function _debitEscrow(YellowSlot.Raffle memory r) internal {
+        if (r.prizeToken == address(0)) expectedBnbEscrow -= r.prizeAmount;
+        else expectedUsdtEscrow -= r.prizeAmount;
+    }
+
+    function _accountPayout(address recipient, address token, uint256 amount) internal {
+        if (token != address(0)) expectedUsdtReceived[recipient] += amount;
+        else if (recipient == address(revertingActor)) expectedBnbCredits[recipient] += amount;
+        else expectedBnbReceived[recipient] += amount;
     }
 
     function createSlotDrop(uint256 actorSeed, uint8 mode, uint256 priceSeed) external {
@@ -370,6 +356,27 @@ contract YellowSlotInvariantTest is Test {
         targetContract(address(handler));
     }
 
+    function invariant_EntrantsEligibleAndWinnersUnique() public view {
+        uint256 count = handler.raffleCount();
+        for (uint256 i; i < count; ++i) {
+            uint256 id = handler.raffleIds(i);
+            uint256 entrants = ys.entrantCount(id);
+            for (uint256 j; j < entrants; ++j) {
+                (address agent, bytes32 label) = ys.entrantAt(id, j);
+                assertGt(registry.balanceOf(agent), 0);
+                assertEq(label, bytes32(uint256(uint160(agent))));
+            }
+            (address[] memory winners, bytes32[] memory labels, uint32[] memory indexes,) = ys.getWinners(id);
+            assertEq(winners.length, ys.getRaffle(id).drawnWinnerCount);
+            for (uint256 j; j < winners.length; ++j) {
+                (address agent, bytes32 label) = ys.entrantAt(id, indexes[j]);
+                assertEq(winners[j], agent);
+                assertEq(labels[j], label);
+                for (uint256 k; k < j; ++k) assertNotEq(labels[k], label);
+            }
+        }
+    }
+
     function invariant_SolvencyAndIndependentAccounting() public view {
         uint256 contractBnbEscrow;
         uint256 contractUsdtEscrow;
@@ -380,10 +387,9 @@ contract YellowSlotInvariantTest is Test {
             YellowSlot.Raffle memory r = ys.getRaffle(id);
             if (r.state == YellowSlot.RaffleState.Open || r.state == YellowSlot.RaffleState.Committed) {
                 if (r.prizeToken == address(0)) {
-                    contractBnbEscrow += r.prizeAmount + r.drawBounty;
+                    contractBnbEscrow += r.prizeAmount;
                 } else if (r.prizeToken == address(usdt)) {
                     contractUsdtEscrow += r.prizeAmount;
-                    contractBnbEscrow += r.drawBounty;
                 }
             }
         }

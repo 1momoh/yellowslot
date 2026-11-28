@@ -1,10 +1,10 @@
-# YellowSlot Keeper
+# YellowSlot Fallback Keeper
 
-Permissionless Node 22 (ESM) keeper that watches YellowSlot raffles and triggers `draw(id)`, `refundEmpty(id)`, `closeAndCommit(id)`, and `voidRaffle(id)` in strict priority order:
+Node 22 (ESM) public-fallback keeper that watches YellowSlot raffles and triggers `draw(id)`, `refundEmpty(id)`, and `closeAndCommit(id)` in strict priority order:
 
-`draw > refundEmpty > closeAndCommit > voidRaffle`
+`draw > refundEmpty > closeAndCommit`
 
-Because YellowSlot's future-blockhash draw is permissionless and every raffle escrows a mandatory `drawBounty` (0.0005–0.05 BNB), anyone can run a keeper (or trigger a draw directly) and collect the bounty on settlement.
+During a raffle creator's 7-day exclusive draw grace (`publicDrawOpen(id) == false`), the keeper does nothing for non-empty raffles so the creator can draw on their own schedule. Once `endTime + 7 days` passes (`publicDrawOpen(id) == true`), the keeper steps in to commit/recommit and draw so entrants are never stuck. Empty ended raffles (`canRefundEmpty`) are refunded as soon as they close. There is no draw bounty and no `voidRaffle`.
 
 ## Setup
 
@@ -56,9 +56,9 @@ Environment variables:
 ## Reliability Features
 
 - **Startup checks**: verifies `eth_chainId` matches `CHAIN_ID`, `YELLOWSLOT_ADDRESS` has bytecode, and the contract responds to `revealWindowBlocks()`, `raffleCount()`, and `canDraw(uint256)`.
-- **Global draw priority**: collects eligible actions across all active raffles first and runs all `draw` actions before any `refundEmpty`, `closeAndCommit`, or `voidRaffle`.
+- **Global draw priority**: collects eligible actions across all active raffles first and runs all `draw` actions before any `refundEmpty` or `closeAndCommit`.
 - **Process-lifetime lock & pending reconciliation**: acquires an atomic lock (`STATE_DIR/lock-*.lock` via temp file + `fs.linkSync`) released on exit/signals (never steals a live PID's lock; reclaims only if the recorded PID is dead/invalid and the lock file is >30s old; on contention logs `skipped_lock_held` and exits `0`), retains `pendingTx` until `pending.nonce` is confirmed consumed across configured RPCs or replaced at the same nonce, cancels obsolete actions at `pending.nonce` with a 0-value self-transfer (within `MAX_GAS_PRICE_GWEI`), treats already-at-gas-cap as replacement-exhausted, and keeps reads/logging running while skipping new sends if an unresolved nonce remains blocked.
-- **Pinned batched scans**: skips known terminal raffles (`Completed`, `Voided`, `Refunded`) and reads active raffles via `multicall` (with pinned sequential fallback) at one block height.
+- **Pinned batched scans**: skips known terminal raffles (`Completed`, `Refunded`) and reads active raffles via `multicall` (with pinned sequential fallback) at one block height.
 - **Post-commit follow-up**: reads the mined `DrawCommitted` event (or confirmed `getRaffle`) for `targetBlock` and polls through `targetBlock + 6` (up to 90s), stopping immediately on terminal state.
 - **Structured secret-free logs**: outputs JSON with whitelisted fields only (`action`, `raffleId`, `txHash`, `gasUsed`, `status`, `errorCategory`); never prints raw provider errors or RPC URLs.
 - **Exit codes**: exits `0` on clean runs and benign `skipped_lock_held` overlaps; exits non-zero if any action fails or reverts so `systemd` surfaces failures.
@@ -83,22 +83,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now yellowslot-keeper.timer
 ```
 
-## Gas-Per-Run Estimate (Foundry Gas Report)
-
-Measured from `cd contracts && forge test --gas-report`:
-
-| Action | Min Gas | Median Gas | Max Gas |
-| --- | --- | --- | --- |
-| `closeAndCommit(id)` | 23,790 | 31,275 | 31,415 |
-| `draw(id)` (prize + bounty push / fallback) | 28,842 | 159,601 | 223,237 |
-| `refundEmpty(id)` (prize + bounty return) | 28,886 | 31,386 | 82,328 |
-| `voidRaffle(id)` (prize + bounty return) | 28,863 | 53,381 | 153,354 |
+## Gas Notes
 
 - **Idle run** (no eligible raffles): **0 gas** (read-only RPC calls only).
-- **Full normal raffle lifecycle** (`closeAndCommit` + `draw`): **~190,876 gas median (~254,652 gas max)**:
-  - At **0.1 gwei** (typical BSC mainnet): `~0.000019 – 0.000025 BNB`
-  - At **1 gwei**: `~0.00019 – 0.00025 BNB`
-  - At **3 gwei**: `~0.00057 – 0.00076 BNB`
-- The mandatory minimum `0.0005 BNB` draw bounty exceeds gas cost across typical BSC gas prices (0.1–2 gwei).
+- Draws only run on public fallback after a creator's 7-day grace period, so routine gas spend is minimal (a small funded BNB balance covers fallback draws and empty refunds).
 
 Note: on the VPS node lives under nvm, so a copy of the node binary is placed at /opt/yellowslot-keeper/bin/node (ProtectHome blocks /home). Adjust ExecStart if node is at /usr/bin/node.

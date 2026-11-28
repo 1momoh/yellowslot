@@ -18,11 +18,10 @@ import {
   ACTIVE_CHAIN,
   isUnsafeAmountWei,
   LOG_CHUNK_SIZE,
-  MAX_DRAW_BOUNTY_WEI,
   MAX_DURATION_SECONDS,
   MAX_ENTRANTS,
   MAX_SLOTS,
-  MIN_DRAW_BOUNTY_WEI,
+  MAX_WINNERS,
   ZERO_ADDRESS,
 } from "../src/lib/config";
 import { YELLOW_SLOT_ABI } from "../src/lib/abi/yellowSlot";
@@ -54,7 +53,7 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
-const RAFFLE_STATES = ["None", "Open", "Committed", "Completed", "Voided", "Refunded"] as const;
+const RAFFLE_STATES = ["None", "Open", "Committed", "Completed", "Refunded"] as const;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const UINT64_MAX = (1n << 64n) - 1n;
 const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -78,7 +77,7 @@ const TERMS_DAILY_GLOBAL_LIMIT = 300;
 const CURSOR_RE = /^r(\d+)_s(\d+)$/;
 
 const EV_RAFFLE_CREATED = parseAbiItem(
-  "event RaffleCreated(uint256 indexed id, address indexed creator, address prizeToken, uint256 prizeAmount, uint256 drawBounty, uint64 endTime, uint32 maxEntrants, bytes32 termsHash)"
+  "event RaffleCreated(uint256 indexed id, address indexed creator, address prizeToken, uint256 prizeAmount, uint64 endTime, uint32 winnerCount, bytes32 termsHash)"
 );
 const EV_SLOT_DROP_CREATED = parseAbiItem(
   "event SlotDropCreated(uint256 indexed id, address indexed creator, address payToken, uint256 price, uint32 maxSlots, uint64 endTime, bytes32 termsHash)"
@@ -96,16 +95,13 @@ const EV_DRAW_COMMITTED = parseAbiItem(
   "event DrawCommitted(uint256 indexed id, uint64 targetBlock, uint256 entrantCount)"
 );
 const EV_RAFFLE_DRAWN = parseAbiItem(
-  "event RaffleDrawn(uint256 indexed id, bytes32 seed, uint32 winnerIndex, address indexed winner, address indexed bountyPaidTo)"
+  "event RaffleDrawn(uint256 indexed id, bytes32 seed, uint32 configuredWinnerCount, uint32 actualWinnerCount, uint256 share, uint256 remainder, address indexed drawnBy)"
 );
 const EV_PRIZE_CREDITED = parseAbiItem(
   "event PrizeCredited(uint256 indexed id, address indexed winner, address indexed prizeToken, uint256 prizeAmount)"
 );
-const EV_RAFFLE_VOIDED = parseAbiItem(
-  "event RaffleVoided(uint256 indexed id, address indexed creator, address prizeToken, uint256 prizeAmount, uint256 drawBounty, address indexed by)"
-);
 const EV_RAFFLE_REFUNDED = parseAbiItem(
-  "event RaffleRefunded(uint256 indexed id, address indexed creator, address prizeToken, uint256 prizeAmount, uint256 drawBounty, address indexed by)"
+  "event RaffleRefunded(uint256 indexed id, address indexed creator, address prizeToken, uint256 prizeAmount, address indexed by)"
 );
 
 const INDEXED_EVENTS = [
@@ -117,7 +113,6 @@ const INDEXED_EVENTS = [
   EV_DRAW_COMMITTED,
   EV_RAFFLE_DRAWN,
   EV_PRIZE_CREDITED,
-  EV_RAFFLE_VOIDED,
   EV_RAFFLE_REFUNDED,
 ];
 const PROJECTION_EVENTS = [
@@ -132,7 +127,6 @@ const RAFFLE_DETAIL_EVENTS = [
   EV_DRAW_COMMITTED,
   EV_RAFFLE_DRAWN,
   EV_PRIZE_CREDITED,
-  EV_RAFFLE_VOIDED,
   EV_RAFFLE_REFUNDED,
 ];
 const SLOT_DETAIL_EVENTS = [EV_SLOT_CLAIMED];
@@ -718,10 +712,9 @@ async function handleApiDropLogs(
     }> = [];
     let commitTxHash: Hex | null = null;
     let drawTxHash: Hex | null = null;
-    let winner: Address | null = null;
     let prizeCredited = false;
     let prizeCreditedTxHash: Hex | null = null;
-    let voidTxHash: Hex | null = null;
+    const creditedWinners: Address[] = [];
     let refundTxHash: Hex | null = null;
 
     for (const ev of decoded) {
@@ -737,12 +730,10 @@ async function handleApiDropLogs(
         commitTxHash = (ev.transactionHash as Hex) ?? commitTxHash;
       } else if (ev.eventName === "RaffleDrawn") {
         drawTxHash = (ev.transactionHash as Hex) ?? drawTxHash;
-        winner = (ev.args.winner as Address) ?? winner;
       } else if (ev.eventName === "PrizeCredited") {
         prizeCredited = true;
         prizeCreditedTxHash = (ev.transactionHash as Hex) ?? prizeCreditedTxHash;
-      } else if (ev.eventName === "RaffleVoided") {
-        voidTxHash = (ev.transactionHash as Hex) ?? voidTxHash;
+        if (ev.args.winner) creditedWinners.push(ev.args.winner as Address);
       } else if (ev.eventName === "RaffleRefunded") {
         refundTxHash = (ev.transactionHash as Hex) ?? refundTxHash;
       }
@@ -761,10 +752,9 @@ async function handleApiDropLogs(
         entered,
         commitTxHash,
         drawTxHash,
-        winner,
         prizeCredited,
         prizeCreditedTxHash,
-        voidTxHash,
+        creditedWinners,
         refundTxHash,
       },
       200,
@@ -923,22 +913,20 @@ async function handleApiDrops(
       creator: Address;
       prizeToken: Address;
       prizeAmount: bigint;
-      drawBounty: bigint;
       endTime: bigint;
       targetBlock: bigint;
-      maxEntrants: number;
-      winnerIndex: number;
+      winnerCount: number;
+      drawnWinnerCount: number;
       state: number;
       termsHash: Hex;
       seed: Hex;
-      winner: Address;
-      winnerLabelhash: Hex;
     };
     count: bigint;
     deadline: bigint;
+    drawDeadline: bigint;
+    publicOpen: boolean;
     canCommit: boolean;
     canDraw: boolean;
-    canVoid: boolean;
     canRefundEmpty: boolean;
   };
   type RawSlotTuple = {
@@ -955,8 +943,8 @@ async function handleApiDrops(
     };
   };
 
-  const CALLS_PER_RAFFLE = 7;
-  const rafflesPerChunk = Math.floor(MULTICALL_MAX_CALLS / CALLS_PER_RAFFLE); // 21 * 7 = 147 <= 150
+  const CALLS_PER_RAFFLE = 8;
+  const rafflesPerChunk = Math.floor(MULTICALL_MAX_CALLS / CALLS_PER_RAFFLE); // 18 * 8 = 144 <= 150
   const allowMap = new Map<string, boolean>([[ZERO_ADDRESS.toLowerCase(), true]]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const drops: any[] = [];
@@ -1003,9 +991,10 @@ async function handleApiDrops(
         { address: contract, abi: YELLOW_SLOT_ABI, functionName: "getRaffle" as const, args: [id] as const },
         { address: contract, abi: YELLOW_SLOT_ABI, functionName: "entrantCount" as const, args: [id] as const },
         { address: contract, abi: YELLOW_SLOT_ABI, functionName: "revealDeadlineBlock" as const, args: [id] as const },
+        { address: contract, abi: YELLOW_SLOT_ABI, functionName: "creatorDrawDeadline" as const, args: [id] as const },
+        { address: contract, abi: YELLOW_SLOT_ABI, functionName: "publicDrawOpen" as const, args: [id] as const },
         { address: contract, abi: YELLOW_SLOT_ABI, functionName: "canCommit" as const, args: [id] as const },
         { address: contract, abi: YELLOW_SLOT_ABI, functionName: "canDraw" as const, args: [id] as const },
-        { address: contract, abi: YELLOW_SLOT_ABI, functionName: "canVoid" as const, args: [id] as const },
         { address: contract, abi: YELLOW_SLOT_ABI, functionName: "canRefundEmpty" as const, args: [id] as const },
       ]);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1023,10 +1012,11 @@ async function handleApiDrops(
           r: results[base],
           count: results[base + 1],
           deadline: results[base + 2],
-          canCommit: results[base + 3],
-          canDraw: results[base + 4],
-          canVoid: results[base + 5],
-          canRefundEmpty: results[base + 6],
+          drawDeadline: results[base + 3],
+          publicOpen: results[base + 4],
+          canCommit: results[base + 5],
+          canDraw: results[base + 6],
+          canRefundEmpty: results[base + 7],
         });
       }
     }
@@ -1069,11 +1059,22 @@ async function handleApiDrops(
         scannedTotal += 1;
         const tup = rawRaffleById.get(entry.id.toString());
         if (!tup) continue;
-        const { id, r, count, deadline, canCommit, canDraw, canVoid, canRefundEmpty } = tup;
+        const {
+          id,
+          r,
+          count,
+          deadline,
+          drawDeadline,
+          publicOpen,
+          canCommit,
+          canDraw,
+          canRefundEmpty,
+        } = tup;
         const stateNum = Number(r.state);
         const entrants = Number(count);
-        const max = Number(r.maxEntrants);
         const endTime = Number(r.endTime);
+        const winnerCount = Number(r.winnerCount);
+        const drawnWinnerCount = Number(r.drawnWinnerCount);
         const tokenAllowed = allowMap.get(r.prizeToken.toLowerCase()) ?? true;
 
         let unavailableReason: string | null = null;
@@ -1083,12 +1084,12 @@ async function handleApiDrops(
           unavailableReason = "ContractPaused";
         } else if (blockTimestamp >= endTime) {
           unavailableReason = "Ended";
-        } else if (entrants >= max) {
+        } else if (entrants >= MAX_ENTRANTS) {
           unavailableReason = "Full";
         }
 
         const acceptingEntries = unavailableReason === null;
-        const isEnded = stateNum !== 1 || blockTimestamp >= endTime || entrants >= max;
+        const isEnded = stateNum !== 1 || blockTimestamp >= endTime || entrants >= MAX_ENTRANTS;
 
         if (statusFilter === "open" && !acceptingEntries) continue;
         if (statusFilter === "notended" && isEnded) continue;
@@ -1109,17 +1110,18 @@ async function handleApiDrops(
                 note: "Prize token has been delisted for new drops; entries remain open and the escrowed prize is unaffected.",
               }),
           prizeOrPrice: r.prizeAmount.toString(),
-          drawBounty: r.drawBounty.toString(),
+          winnerCount,
+          drawnWinnerCount,
           targetBlock: Number(r.targetBlock),
           revealDeadlineBlock: Number(deadline),
+          creatorDrawDeadline: Number(drawDeadline),
+          publicDrawOpen: Boolean(publicOpen),
           canCommit: Boolean(canCommit),
           canDraw: Boolean(canDraw),
-          canVoid: Boolean(canVoid),
           canRefundEmpty: Boolean(canRefundEmpty),
           token: r.prizeToken,
           endTime,
           entrants,
-          max,
           termsHash: r.termsHash,
           termsUrl: `${origin}/terms/${r.termsHash.toLowerCase()}.json`,
           ...(baw
@@ -1621,6 +1623,34 @@ async function readEntrantKeysPinned(
   }
 }
 
+function computeWinnerIndexes(
+  seed: Hex,
+  entrantCount: number,
+  actualWinnerCount: number
+): number[] {
+  const positions: number[] = [];
+  const replacements: number[] = [];
+  const swappedIndex = (used: number, index: number): number => {
+    for (let j = used - 1; j >= 0; j -= 1) {
+      if (positions[j] === index) return replacements[j];
+    }
+    return index;
+  };
+  const winners: number[] = [];
+  let remaining = entrantCount;
+  for (let i = 0; i < actualWinnerCount; i += 1) {
+    const stepHash = keccak256(
+      encodeAbiParameters(parseAbiParameters("bytes32,uint32"), [seed, i])
+    );
+    const pick = Number(BigInt(stepHash) % BigInt(remaining));
+    winners.push(swappedIndex(i, pick));
+    positions.push(pick);
+    remaining -= 1;
+    replacements.push(swappedIndex(i, remaining));
+  }
+  return winners;
+}
+
 async function handleApiProof(raffleId: bigint): Promise<Response> {
   const budget: FetchBudget = { left: WORKER_FETCH_BUDGET };
   const client = getClient(budget);
@@ -1629,7 +1659,7 @@ async function handleApiProof(raffleId: bigint): Promise<Response> {
   // Pin all proof reads to one block number for snapshot consistency
   const blockNumber = await client.getBlockNumber();
 
-  const [r, count] = await client.multicall({
+  const [r, count, winnersTuple] = await client.multicall({
     allowFailure: false,
     batchSize: MULTICALL_BATCH_SIZE,
     blockNumber,
@@ -1646,6 +1676,12 @@ async function handleApiProof(raffleId: bigint): Promise<Response> {
         functionName: "entrantCount",
         args: [raffleId],
       },
+      {
+        address: contract,
+        abi: YELLOW_SLOT_ABI,
+        functionName: "getWinners",
+        args: [raffleId],
+      },
     ],
   });
 
@@ -1656,6 +1692,8 @@ async function handleApiProof(raffleId: bigint): Promise<Response> {
 
   const targetBlockNum = Number(r.targetBlock);
   const entrantCount = Number(count);
+  const configuredWinnerCount = Number(r.winnerCount);
+  const drawnWinnerCount = Number(r.drawnWinnerCount);
   if (entrantCount > PROOF_MAX_ENTRANTS) {
     return jsonResponse(
       {
@@ -1667,9 +1705,10 @@ async function handleApiProof(raffleId: bigint): Promise<Response> {
         targetBlock: targetBlockNum > 0 ? targetBlockNum : null,
         blockNumber: blockNumber.toString(),
         entrantCount,
+        winnerCount: configuredWinnerCount,
         maxSupported: PROOF_MAX_ENTRANTS,
         instructions:
-          "Fetch RaffleEntered(id, agent, labelhash) logs for this raffleId from deployBlock to blockNumber in ascending (blockNumber, logIndex) order, recompute seed = keccak256(abi.encode(h0, h1, h2, raffleId, entrantCount, contractAddress, chainId)) using the hashes of targetBlock, targetBlock+1, and targetBlock+2, then winnerIndex = Number(BigInt(seed) % BigInt(entrantCount)).",
+          "Fetch RaffleEntered(id, agent, labelhash) logs for this raffleId from deployBlock to blockNumber in ascending (blockNumber, logIndex) order, recompute seed = keccak256(abi.encode(h0, h1, h2, raffleId, entrantCount, contractAddress, chainId, targetBlock)) using the hashes of targetBlock, targetBlock+1, and targetBlock+2, then run sparse partial Fisher-Yates for k = min(winnerCount, entrantCount) steps with pick_i = uint256(keccak256(abi.encode(seed, uint32(i)))) % remaining.",
       },
       413,
       0
@@ -1705,29 +1744,27 @@ async function handleApiProof(raffleId: bigint): Promise<Response> {
   }
 
   const isCompleted = stateNum === 3;
-  const isVoided = stateNum === 4;
-  const isRefunded = stateNum === 5;
-  const isUndrawnTerminal = isVoided || isRefunded;
+  const isRefunded = stateNum === 4;
+  const [, storedLabelhashes, storedRawIndexes, storedShare] = winnersTuple;
   const storedSeed = isCompleted ? r.seed : null;
-  const storedWinnerIndex = isCompleted ? Number(r.winnerIndex) : null;
-  const storedWinnerKey = isCompleted ? r.winnerLabelhash : null;
+  const storedWinnerIndexes = isCompleted ? storedRawIndexes.map(Number) : [];
+  const storedWinnerKeys = isCompleted ? ([...storedLabelhashes] as Hex[]) : [];
 
-  // BD-06: Recompute seed from the three block hashes and compare against stored seed, winnerIndex, and winner
   let computedSeed: Hex | null = null;
-  let computedWinnerIndex: number | null = null;
-  let computedWinnerKey: Hex | null = null;
-  let status: "pending" | "partial" | "verified" | "mismatch" | "void" | "refunded" = "pending";
+  let computedWinnerIndexes: number[] | null = null;
+  let computedWinnerKeys: Array<Hex | null> | null = null;
+  let status: "pending" | "partial" | "verified" | "mismatch" | "refunded" = "pending";
 
   const allHashesPresent =
     targetBlocks !== null &&
     targetBlocks.length === 3 &&
     targetBlocks.every((b) => b.hash !== null);
 
-  if (!isUndrawnTerminal && allHashesPresent && entrantCount > 0) {
+  if (!isRefunded && allHashesPresent && entrantCount > 0) {
     const [b0, b1, b2] = targetBlocks!;
     computedSeed = keccak256(
       encodeAbiParameters(
-        parseAbiParameters("bytes32,bytes32,bytes32,uint256,uint256,address,uint256"),
+        parseAbiParameters("bytes32,bytes32,bytes32,uint256,uint256,address,uint256,uint256"),
         [
           b0.hash!,
           b1.hash!,
@@ -1736,27 +1773,40 @@ async function handleApiProof(raffleId: bigint): Promise<Response> {
           BigInt(entrantCount),
           contract,
           BigInt(ACTIVE_CHAIN.chainId),
+          BigInt(targetBlockNum),
         ]
       )
     );
-    computedWinnerIndex = Number(BigInt(computedSeed) % BigInt(entrantCount));
-    computedWinnerKey = entrantKeys[computedWinnerIndex] ?? null;
+    const actualCount = Math.min(configuredWinnerCount, entrantCount);
+    computedWinnerIndexes = computeWinnerIndexes(computedSeed, entrantCount, actualCount);
+    computedWinnerKeys = computedWinnerIndexes.map((idx) => entrantKeys[idx] ?? null);
   }
 
   if (isCompleted) {
-    if (!allHashesPresent || !computedSeed || computedWinnerIndex === null || !computedWinnerKey) {
-      status = "partial";
-    } else if (
-      computedSeed.toLowerCase() === r.seed.toLowerCase() &&
-      computedWinnerIndex === storedWinnerIndex &&
-      computedWinnerKey.toLowerCase() === r.winnerLabelhash.toLowerCase()
+    if (
+      !allHashesPresent ||
+      !computedSeed ||
+      !computedWinnerIndexes ||
+      !computedWinnerKeys ||
+      computedWinnerKeys.some((k) => k === null)
     ) {
-      status = "verified";
+      status = "partial";
     } else {
-      status = "mismatch";
+      const seedMatches = computedSeed.toLowerCase() === r.seed.toLowerCase();
+      const countMatches =
+        computedWinnerIndexes.length === storedWinnerIndexes.length &&
+        storedWinnerIndexes.length === drawnWinnerCount &&
+        storedWinnerKeys.length === computedWinnerKeys.length;
+      const indexesMatch =
+        countMatches &&
+        computedWinnerIndexes.every((idx, i) => idx === storedWinnerIndexes[i]);
+      const keysMatch =
+        countMatches &&
+        computedWinnerKeys.every(
+          (k, i) => k !== null && k.toLowerCase() === storedWinnerKeys[i].toLowerCase()
+        );
+      status = seedMatches && indexesMatch && keysMatch ? "verified" : "mismatch";
     }
-  } else if (isVoided) {
-    status = "void";
   } else if (isRefunded) {
     status = "refunded";
   } else {
@@ -1777,23 +1827,27 @@ async function handleApiProof(raffleId: bigint): Promise<Response> {
     targetBlock: targetBlockNum > 0 ? targetBlockNum : null,
     blocks: targetBlocks,
     entrantCount,
+    winnerCount: configuredWinnerCount,
+    drawnWinnerCount,
+    share: isCompleted ? storedShare.toString() : null,
     entrantKeys,
     seed: storedSeed,
-    winnerIndex: storedWinnerIndex,
-    winnerKey: storedWinnerKey,
+    winnerIndexes: isCompleted ? storedWinnerIndexes : null,
+    winnerKeys: isCompleted ? storedWinnerKeys : null,
     seedFormula:
-      "seed = keccak256(abi.encode(h0, h1, h2, raffleId, entrantCount, contractAddress, chainId))",
-    formula: "winnerIndex = Number(BigInt(seed) % BigInt(entrantCount))",
+      "seed = keccak256(abi.encode(h0, h1, h2, raffleId, entrantCount, contractAddress, chainId, targetBlock))",
+    formula:
+      "sparse partial Fisher-Yates over entrantCount for k = min(winnerCount, entrantCount) steps: pick_i = uint256(keccak256(abi.encode(seed, uint32(i)))) % remaining",
   };
 
   return jsonResponse(
-    isUndrawnTerminal
+    isRefunded
       ? basePayload
       : {
           ...basePayload,
           computedSeed,
-          computedWinnerIndex,
-          computedWinnerKey,
+          computedWinnerIndexes,
+          computedWinnerKeys,
         },
     200,
     cacheSeconds
@@ -1804,11 +1858,10 @@ const RAFFLE_TERMS_KEYS = new Set([
   "schema",
   "chainId",
   "description",
-  "drawBounty",
   "endTime",
-  "maxEntrants",
   "prizeAmount",
   "prizeToken",
+  "winnerCount",
   "winnerMethod",
 ]);
 
@@ -1870,11 +1923,9 @@ function validateAndCanonicalizeTermsInput(
   const isRaffle =
     keys.length === RAFFLE_TERMS_KEYS.size &&
     keys.every((k) => RAFFLE_TERMS_KEYS.has(k)) &&
-    obj.winnerMethod === "future-blockhash-v1" &&
-    typeof obj.drawBounty === "string" &&
-    /^(0|[1-9]\d*)$/.test(obj.drawBounty) &&
-    typeof obj.maxEntrants === "string" &&
-    /^[1-9]\d*$/.test(obj.maxEntrants) &&
+    obj.winnerMethod === "future-blockhash-v2" &&
+    typeof obj.winnerCount === "string" &&
+    /^[1-9]\d*$/.test(obj.winnerCount) &&
     typeof obj.prizeAmount === "string" &&
     /^[1-9]\d*$/.test(obj.prizeAmount) &&
     typeof obj.prizeToken === "string" &&
@@ -1895,20 +1946,13 @@ function validateAndCanonicalizeTermsInput(
   }
 
   if (isRaffle) {
-    const maxEntrants = Number(obj.maxEntrants as string);
-    if (!Number.isInteger(maxEntrants) || maxEntrants < 1 || maxEntrants > MAX_ENTRANTS) {
-      return { ok: false, error: `maxEntrants must be between 1 and ${MAX_ENTRANTS}.` };
+    const winnerCount = Number(obj.winnerCount as string);
+    if (!Number.isInteger(winnerCount) || winnerCount < 1 || winnerCount > MAX_WINNERS) {
+      return { ok: false, error: `winnerCount must be between 1 and ${MAX_WINNERS}.` };
     }
     const prizeAmount = BigInt(obj.prizeAmount as string);
-    if (prizeAmount <= 0n || isUnsafeAmountWei(prizeAmount)) {
+    if (prizeAmount < BigInt(winnerCount) || isUnsafeAmountWei(prizeAmount)) {
       return { ok: false, error: "prizeAmount is out of allowed bounds." };
-    }
-    const drawBounty = BigInt(obj.drawBounty as string);
-    if (drawBounty < MIN_DRAW_BOUNTY_WEI) {
-      return { ok: false, error: "drawBounty must be at least 0.0005 BNB (500000000000000 wei)." };
-    }
-    if (drawBounty > MAX_DRAW_BOUNTY_WEI) {
-      return { ok: false, error: "drawBounty exceeds the maximum allowed (0.05 BNB)." };
     }
     if (!isSupportedCreationToken(obj.prizeToken as string)) {
       return { ok: false, error: "Unsupported prizeToken for this deployment." };
@@ -1934,13 +1978,12 @@ function validateAndCanonicalizeTermsInput(
     ? {
         chainId: obj.chainId as string,
         description: trimmedDesc,
-        drawBounty: obj.drawBounty as string,
         endTime: obj.endTime,
-        maxEntrants: obj.maxEntrants as string,
         prizeAmount: obj.prizeAmount as string,
         prizeToken: (obj.prizeToken as string).toLowerCase(),
         schema: "ys-terms/1" as const,
-        winnerMethod: "future-blockhash-v1" as const,
+        winnerCount: obj.winnerCount as string,
+        winnerMethod: "future-blockhash-v2" as const,
       }
     : {
         chainId: obj.chainId as string,
@@ -2132,15 +2175,15 @@ baw contract-call execute --requestId <REQUEST_ID> --json
 \`\`\`
 
 ## 5. Create a drop (publish terms first, then preview -> confirm -> execute)
-1. Publish canonical \`ys-terms/1\` JSON (<= 4 KiB) via \`POST ${origin}/api/terms\`:
-   - For raffles, include \`"drawBounty"\` (wei decimal string, min 0.0005 BNB = \`500000000000000\`, max 0.05 BNB) and \`"winnerMethod": "future-blockhash-v1"\`.
+1. Publish canonical \`ys-terms/1\` JSON (<= 8 KiB) via \`POST ${origin}/api/terms\`:
+   - For raffles, include \`"winnerCount"\` (integer string \`1..100\`) and \`"winnerMethod": "future-blockhash-v2"\`. Do not include draw bounty or max entrants.
    - Returns \`{ "termsHash": "0x...", "url": "${origin}/terms/0x....json" }\`.
    - Verify \`keccak256(canonicalBytes) === termsHash\`. Never create a drop before terms are published and verified.
-2. Build calldata for \`createRaffle(prizeToken, prizeAmount, endTime, maxEntrants, termsHash, drawBounty)\` or \`createSlotDrop(payToken, price, maxSlots, endTime, termsHash)\`:
-   - Native BNB raffle: \`--value\` = \`prizeAmount + drawBounty\` (no draw deposit).
-   - ERC-20 raffle (configured USDT only, 18 decimals): first preview/confirm/execute an exact-amount \`approve(YellowSlot, prizeAmount)\`, then \`createRaffle\` with \`--value\` = \`drawBounty\`.
+2. Build calldata for \`createRaffle(prizeToken, prizeAmount, endTime, winnerCount, termsHash)\` or \`createSlotDrop(payToken, price, maxSlots, endTime, termsHash)\`:
+   - Native BNB raffle: \`--value\` = \`prizeAmount\` (no draw bounty).
+   - ERC-20 raffle (configured USDT only, 18 decimals): first preview/confirm/execute an exact-amount \`approve(YellowSlot, prizeAmount)\`, then \`createRaffle\` with \`--value 0\`.
    - Spot drop: \`--value 0\`.
-3. Preview with \`baw contract-call preview ...\`, show the user the prize, draw bounty, gas, and risks, wait for explicit confirmation, then run \`baw contract-call execute --requestId <REQUEST_ID> --json\`.`
+3. Preview with \`baw contract-call preview ...\`, show the user the prize, winner count, gas, and risks, wait for explicit confirmation, then run \`baw contract-call execute --requestId <REQUEST_ID> --json\`.`
     : `## 4. Enter a raffle or claim a spot on BSC Testnet (chain 97, raw transactions)
 The \`baw\` CLI supports BSC mainnet (chain 56) only. On this active testnet deployment (chain ${ACTIVE_CHAIN.chainId}), use the raw transaction objects returned by \`GET ${origin}/api/drops\` (\`tx: { chainId: ${ACTIVE_CHAIN.chainId}, to, data, value }\`):
 1. For paid ERC-20 spot drops, check allowance first. If below \`priceWei\`, show the exact-amount \`approve(YellowSlot, priceWei)\` transaction (\`approve.tx\`) to the user, wait for explicit approval, send it, and wait for on-chain confirmation before \`claimSlot\`.
@@ -2148,15 +2191,15 @@ The \`baw\` CLI supports BSC mainnet (chain 56) only. On this active testnet dep
 3. **WAIT** for explicit user confirmation before sending each transaction.
 
 ## 5. Create a drop on BSC Testnet (chain 97, raw transactions)
-1. Publish canonical \`ys-terms/1\` JSON (<= 4 KiB) via \`POST ${origin}/api/terms\`:
-   - For raffles, include \`"drawBounty"\` (wei decimal string, min 0.0005 BNB = \`500000000000000\`, max 0.05 BNB) and \`"winnerMethod": "future-blockhash-v1"\`.
+1. Publish canonical \`ys-terms/1\` JSON (<= 8 KiB) via \`POST ${origin}/api/terms\`:
+   - For raffles, include \`"winnerCount"\` (integer string \`1..100\`) and \`"winnerMethod": "future-blockhash-v2"\`. Do not include draw bounty or max entrants.
    - Returns \`{ "termsHash": "0x...", "url": "${origin}/terms/0x....json" }\`.
    - Verify \`keccak256(canonicalBytes) === termsHash\`. Never create a drop before terms are published and verified.
-2. Build raw chain-${ACTIVE_CHAIN.chainId} transaction for \`createRaffle(prizeToken, prizeAmount, endTime, maxEntrants, termsHash, drawBounty)\` or \`createSlotDrop(payToken, price, maxSlots, endTime, termsHash)\`:
-   - Native ${ACTIVE_CHAIN.nativeSymbol} raffle: \`value\` = \`prizeAmount + drawBounty\` (no draw deposit).
-   - Configured 18-decimal USDT raffle (when enabled): first send an exact-amount \`approve(YellowSlot, prizeAmount)\` with separate user approval and wait for confirmation, then send \`createRaffle\` with \`value\` = \`drawBounty\`.
+2. Build raw chain-${ACTIVE_CHAIN.chainId} transaction for \`createRaffle(prizeToken, prizeAmount, endTime, winnerCount, termsHash)\` or \`createSlotDrop(payToken, price, maxSlots, endTime, termsHash)\`:
+   - Native ${ACTIVE_CHAIN.nativeSymbol} raffle: \`value\` = \`prizeAmount\` (no draw bounty).
+   - Configured 18-decimal USDT raffle (when enabled): first send an exact-amount \`approve(YellowSlot, prizeAmount)\` with separate user approval and wait for confirmation, then send \`createRaffle\` with \`value\` = \`0\`.
    - Spot drop: \`value\` = \`0\`.
-3. Show the user the network, destination, total value, draw bounty note, and gas estimate, and **WAIT** for explicit confirmation before sending.
+3. Show the user the network, destination, prize, winner count, and gas estimate, and **WAIT** for explicit confirmation before sending.
 
 ## On mainnet (BSC chain 56, baw CLI)
 When targeting a live BSC mainnet deployment (chain 56), regenerate calldata with the mainnet YellowSlot contract address as target/spender and use the two-step \`baw\` flow:
@@ -2206,7 +2249,7 @@ Returns open, actionable drops by default (\`status=open\`, with \`termsHash\`, 
 ## 2. Read & verify drop terms
 Fetch \`GET ${origin}/terms/<termsHash>.json\`, compute \`keccak256\` of the exact response bytes, and confirm:
 1. \`keccak256(bytes) === onChain.termsHash\`
-2. Every field (\`chainId\`, \`endTime\`, \`prizeAmount\`/\`price\`, \`maxEntrants\`/\`maxSlots\`, token) matches the on-chain drop.
+2. Every field (\`chainId\`, \`endTime\`, \`prizeAmount\`/\`price\`, \`winnerCount\`/\`maxSlots\`, token) matches the on-chain drop.
 For paid spot drops, do not submit a claim unless rules verification succeeds.
 
 ## 3. Check Agent ID eligibility
@@ -2218,18 +2261,18 @@ Call \`balanceOf(<AGENT_WALLET>)\` on \`${ACTIVE_CHAIN.registryAddress}\`:
 
 ${activeExecutionSection}
 
-## 6. Permissionless draw lifecycle (commit -> draw -> void) & keeper
-Raffles use a free future-blockhash draw (no oracle fee or deposit; \`prevrandao\` is not used). Anyone — or the YellowSlot keeper — can trigger each step in priority order \`draw > refundEmpty > closeAndCommit > voidRaffle\`:
-- \`draw(id)\` when \`canDraw(id) == true\` (\`block.number > targetBlock + 5\`, i.e. from \`targetBlock + 6\`, and \`<= revealDeadlineBlock(id)\`, \`7,800\` blocks / ~58.5 min via EIP-2935 block history, or \`250\` blocks without history): derives \`seed = keccak256(abi.encode(h0, h1, h2, id, entrantCount, contract, chainId))\`, settles the prize to the winner, and pays mandatory \`drawBounty\` (0.0005–0.05 BNB) to \`msg.sender\` in the same transaction (with pull-credit fallback).
-- \`refundEmpty(id)\` when \`canRefundEmpty(id) == true\` (\`endTime\` passed with 0 entrants): returns prize + bounty to the creator.
-- \`closeAndCommit(id)\` when \`canCommit(id) == true\` (ended or full with >= 1 entrant): freezes entrants and sets \`targetBlock = block.number + 20\` (~9s on BSC).
-- \`voidRaffle(id)\` when \`canVoid(id) == true\` (committed raffle whose reveal window expired): permanently cancels the raffle (no re-roll ever) and returns prize + bounty to the creator. Raffles with entrants cannot be voided while uncommitted.
+## 6. Draw lifecycle (creator 7-day grace -> public fallback) & keeper
+Raffles use a free future-blockhash draw (no oracle fee, no draw bounty; \`prevrandao\` is not used). Up to \`10,000\` entrants and \`1..100\` unique winners per raffle.
+- **Creator grace (7 days):** Only the raffle creator can call \`closeAndCommit(id)\` and \`draw(id)\` until \`endTime + 7 days\` (\`creatorDrawDeadline(id)\`). After that (\`publicDrawOpen(id) == true\`), anyone — including the YellowSlot fallback keeper — can call them so entrants are never stuck.
+- \`closeAndCommit(id)\` when \`canCommit(id) == true\` (ended or at 10,000-entrant cap with >= 1 entrant, OR an expired commitment): freezes entrants and sets \`targetBlock = block.number + 20\` (~9s on BSC). If a reveal window is missed, calling \`closeAndCommit(id)\` again sets a fresh target block while keeping all entrants and the escrowed prize intact (prizes are never voided/seized from entrants).
+- \`draw(id)\` when \`canDraw(id) == true\` (\`block.number > targetBlock + 5\`, i.e. from \`targetBlock + 6\`, and \`<= revealDeadlineBlock(id)\`, \`7,800\` blocks / ~58.5 min via EIP-2935 block history, or \`250\` blocks without history): derives \`seed = keccak256(abi.encode(h0, h1, h2, id, entrantCount, contract, chainId, targetBlock))\`, picks \`k = min(winnerCount, entrantCount)\` unique winners via sparse partial Fisher-Yates, pays each \`share = prizeAmount / winnerCount\`, and returns any unused slots or rounding dust (\`prizeAmount - share * k\`) to the creator (with pull-credit fallback).
+- \`refundEmpty(id)\` when \`canRefundEmpty(id) == true\` (\`endTime\` passed with 0 entrants): anyone can return the full prize to the creator.
 
 ## 7. Verify raffle fairness
 \`\`\`
 GET ${origin}/api/proof/<raffleId>
 \`\`\`
-Returns \`status\` (\`pending\`, \`partial\`, \`verified\`, or \`mismatch\`), pinned \`blockNumber\`, \`targetBlock\`, the 3 committed \`blocks\` (\`number\` + \`hash\`), \`entrantCount\`, ordered \`entrantKeys\` (no display names), stored and recomputed \`seed\`, \`winnerIndex\`, and \`winnerKey\`. Raffles with > 2000 entrants return \`413\` with \`chainId\`, \`contract\`, \`targetBlock\`, \`deployBlock\`, and log-recomputation instructions.
+Returns \`status\` (\`pending\`, \`partial\`, \`verified\`, \`mismatch\`, or \`refunded\`), pinned \`blockNumber\`, \`targetBlock\`, the 3 committed \`blocks\` (\`number\` + \`hash\`), \`entrantCount\`, \`winnerCount\`, \`drawnWinnerCount\`, \`share\`, ordered \`entrantKeys\` (no display names), stored and recomputed \`seed\`, \`winnerIndexes\`, and \`winnerKeys\`. Raffles with > 2000 entrants return \`413\` with \`chainId\`, \`contract\`, \`targetBlock\`, \`deployBlock\`, and log-recomputation instructions.
 
 ## Safety rules (mandatory)
 - **Never** ask the user for seed phrases, private keys, API secrets, or pairing codes.
@@ -2297,22 +2340,21 @@ YellowSlot is an independent project and is not affiliated with or endorsed by B
 - Owner permissions & safety: ${origin}/about
 - baw CLI runnable on this deployment: ${ACTIVE_CHAIN.bawSupported ? "yes" : "no (mainnet only)"}
 
-## Raffle draw lifecycle & keeper
-- Free commit/reveal future-blockhash draw (no oracle fee or deposit; prevrandao is not used).
-- Keeper priority order: draw > refundEmpty > closeAndCommit > voidRaffle.
-- closeAndCommit(id): permissionless once ended or full with >=1 entrant; commits targetBlock = block.number + 20 (~9s).
-- draw(id): permissionless once block.number > targetBlock + 5 (from targetBlock + 6) and <= targetBlock + 7800 (~58.5 min via EIP-2935 block history, or 250 blocks without history); settles prize to winner and pays mandatory drawBounty (min 0.0005 BNB, max 0.05 BNB) to caller in the same tx.
-- refundEmpty(id): permissionless once endTime passed with 0 entrants; returns prize + bounty to creator.
-- voidRaffle(id): permissionless if a committed raffle's reveal window expires; permanently cancels (no re-roll) and returns prize + bounty to creator.
-- Keeper (ops/keeper/keeper.mjs) polls canDraw / canRefundEmpty / canCommit / canVoid and executes each step.
+## Raffle draw lifecycle & fallback keeper
+- Free commit/reveal future-blockhash draw (no oracle fee, no draw bounty; prevrandao is not used). Up to 10,000 entrants and 1-100 unique winners per raffle.
+- Creator grace (7 days): only the raffle creator can call closeAndCommit(id) or draw(id) until endTime + 7 days (creatorDrawDeadline(id)). After that (publicDrawOpen(id) == true), anyone can draw so entrants are never stuck.
+- closeAndCommit(id): commits targetBlock = block.number + 20 (~9s). If a reveal window expires, calling closeAndCommit(id) again sets a new target block while keeping all entrants and the escrowed prize intact (no voiding).
+- draw(id): callable once block.number > targetBlock + 5 (from targetBlock + 6) and <= targetBlock + 7800 (~58.5 min via EIP-2935 block history, or 250 blocks without history); picks k = min(winnerCount, entrantCount) unique winners, pays each share = prizeAmount / winnerCount, and returns any unused slots or rounding dust to the creator.
+- refundEmpty(id): anyone can call once endTime passed with 0 entrants; returns the full prize to the creator.
+- Fallback keeper (ops/keeper/keeper.mjs) waits during the creator's 7-day grace, then handles draw > refundEmpty > closeAndCommit as public fallback.
 
 ## Agent API
 - Open actionable drops (pinned to blockNumber, with ready calldata; supports ?status=open|notended|ended|all where open is default actionable drops and notended includes all non-ended drops even when paused or unavailable, ?limit=1..200 default 100, ?cursor=<nextCursor>; newest-created first; returns nextCursor and truncated): GET ${origin}/api/drops
-- All drops for keeper discovery (including ended/committed/voidable; entry calldata omitted when entry unavailable; follow nextCursor while truncated is true): GET ${origin}/api/drops?status=all
+- All drops for discovery (including ended/committed; entry calldata omitted when entry unavailable; follow nextCursor while truncated is true): GET ${origin}/api/drops?status=all
 - Drop event logs (includes indexedTo, headBlock, complete): GET ${origin}/api/drop-logs?kind=raffle|slot&id=<n>
 - Publish canonical drop terms JSON (<=8 KiB, per-IP and daily global quota): POST ${origin}/api/terms
 - Published terms JSON: GET ${origin}/terms/<termsHash>.json (verify keccak256 of exact response bytes == on-chain termsHash)
-- Raffle fairness proof (pinned blockNumber, targetBlock, 3 block hashes, ordered entrant keys, seed formula, winnerIndex, no display names; 413 if >2000 entrants): GET ${origin}/api/proof/<raffleId>
+- Raffle fairness proof (pinned blockNumber, targetBlock, 3 block hashes, ordered entrant keys, seed formula, winnerIndexes, winnerKeys, share, no display names; 413 if >2000 entrants): GET ${origin}/api/proof/<raffleId>
 - YellowSlot activity for an active .ai handle (no wallet addresses; 404 when index is complete with no activity, 503 when RPC fails or index is partial): GET ${origin}/api/id/<handle>
 - Active .ai agents on YellowSlot (no wallet addresses; 503 when RPC fails or index is partial): GET ${origin}/api/agents
 

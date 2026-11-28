@@ -12,7 +12,7 @@ import { TicketBarcode } from "./TicketBarcode";
 
 function stampTone(label: string): string {
   if (label === "Open") return "stamp stamp-solid";
-  if (label === "Committed" || label === "Won") return "stamp";
+  if (label === "Committed" || label === "Drawn") return "stamp";
   return "stamp stamp-muted";
 }
 
@@ -34,10 +34,12 @@ export function RaffleTicketCard({
   const countdown = status.isOpen ? formatCountdown(raffle.endTime, nowSec) : stamp;
   const serial = formatSerial("raffle", raffle.id);
   const closingLabel = status.closingLabel;
-  const pct =
-    raffle.maxEntrants > 0
-      ? Math.min(100, Math.round((raffle.entrants / raffle.maxEntrants) * 100))
-      : 0;
+  const winners = Math.max(1, raffle.winnerCount);
+  const shareWei = raffle.prizeAmount / BigInt(winners);
+  const splitLabel =
+    winners === 1
+      ? "1 winner takes all"
+      : `${winners} winners · ${formatTokenAmount(shareWei, raffle.prizeToken)} each`;
 
   const content = (
     <div className={`ticket-frame${href ? " is-clickable" : ""}`}>
@@ -49,8 +51,13 @@ export function RaffleTicketCard({
           </div>
 
           <div className="ticket-primary">
-            <div className="ticket-amount display tabular wrap-anywhere">
-              {formatTokenAmount(raffle.prizeAmount, raffle.prizeToken)}
+            <div className="ticket-slot-headline">
+              <span className="ticket-amount display tabular wrap-anywhere">
+                {formatTokenAmount(raffle.prizeAmount, raffle.prizeToken)}
+              </span>
+              <span className="ticket-spots-pill mono tabular">
+                {winners === 1 ? "1 WINNER" : `${winners} WINNERS`}
+              </span>
             </div>
             <p className="ticket-title wrap-anywhere">
               {description || `Raffle #${raffle.id.toString()}`}
@@ -59,13 +66,13 @@ export function RaffleTicketCard({
 
           <div className="ticket-footer-meta">
             <div className="ticket-progress-wrap">
-              <div className="slot-bar-track" aria-hidden="true">
-                <div className="slot-bar-fill" style={{ width: `${pct}%` }} />
-              </div>
               <div className="ticket-stats-line">
                 <span>
                   <strong className="mono tabular">{raffle.entrants}</strong>
-                  <span className="muted"> / {raffle.maxEntrants} entrants</span>
+                  <span className="muted">
+                    {" "}
+                    {raffle.entrants === 1 ? "entrant" : "entrants"} · {splitLabel}
+                  </span>
                 </span>
                 <span className="muted">{closingLabel}</span>
               </div>
@@ -94,7 +101,7 @@ export function RaffleTicketCard({
 
           <div className="ticket-stub-code">
             <TicketBarcode hash={raffle.termsHash} variant="bars" width={160} height={26} />
-            <span className="ticket-micro mono">1 ENTRY / .AI NAME</span>
+            <span className="ticket-micro mono">FREE ENTRY · 1 / .AI</span>
           </div>
         </div>
       </article>

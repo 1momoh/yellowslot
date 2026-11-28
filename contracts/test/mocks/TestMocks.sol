@@ -75,7 +75,7 @@ contract FeeOnTransferERC20 is ERC20 {
 }
 
 /// @notice ERC-20 that behaves normally on intake, then can be toggled to tax outbound transfers.
-/// @dev Used to test outbound balance-delta checks in draw/void/refund (fallback to credit) and withdraw (revert).
+/// @dev Used to test outbound balance-delta checks in draw/refund (fallback to credit) and withdraw (revert).
 contract ToggleOutboundFeeERC20 is ERC20 {
     bool public taxOutbound;
 
@@ -113,11 +113,10 @@ contract RevertingReceiver {
         address prizeToken,
         uint256 prizeAmount,
         uint64 endTime,
-        uint32 maxEntrants,
-        bytes32 termsHash,
-        uint256 drawBounty
+        uint32 winnerCount,
+        bytes32 termsHash
     ) external payable returns (uint256) {
-        return ys.createRaffle{value: msg.value}(prizeToken, prizeAmount, endTime, maxEntrants, termsHash, drawBounty);
+        return ys.createRaffle{value: msg.value}(prizeToken, prizeAmount, endTime, winnerCount, termsHash);
     }
 
     function enterRaffle(YellowSlot ys, uint256 id) external {
@@ -233,11 +232,10 @@ contract GasBurnerReceiver {
         address prizeToken,
         uint256 prizeAmount,
         uint64 endTime,
-        uint32 maxEntrants,
-        bytes32 termsHash,
-        uint256 drawBounty
+        uint32 winnerCount,
+        bytes32 termsHash
     ) external payable returns (uint256) {
-        return ys.createRaffle{value: msg.value}(prizeToken, prizeAmount, endTime, maxEntrants, termsHash, drawBounty);
+        return ys.createRaffle{value: msg.value}(prizeToken, prizeAmount, endTime, winnerCount, termsHash);
     }
 
     function enterRaffle(YellowSlot ys, uint256 id) external {
@@ -253,11 +251,11 @@ contract GasBurnerReceiver {
     }
 }
 
-/// @notice Receiver that tries to reenter draw / voidRaffle / refundEmpty / withdraw on receive().
+/// @notice Receiver that tries to reenter draw / closeAndCommit / refundEmpty on receive().
 contract SettlementReentrancyAttacker {
     YellowSlot public immutable ys;
     uint256 public targetId;
-    uint8 public mode; // 0 = draw, 1 = voidRaffle, 2 = refundEmpty
+    uint8 public mode; // 0 = draw, 1 = closeAndCommit, 2 = refundEmpty
     bool public reenterSucceeded;
 
     constructor(YellowSlot _ys) {
@@ -274,11 +272,10 @@ contract SettlementReentrancyAttacker {
         address prizeToken,
         uint256 prizeAmount,
         uint64 endTime,
-        uint32 maxEntrants,
-        bytes32 termsHash,
-        uint256 drawBounty
+        uint32 winnerCount,
+        bytes32 termsHash
     ) external payable returns (uint256) {
-        return ys.createRaffle{value: msg.value}(prizeToken, prizeAmount, endTime, maxEntrants, termsHash, drawBounty);
+        return ys.createRaffle{value: msg.value}(prizeToken, prizeAmount, endTime, winnerCount, termsHash);
     }
 
     function enterRaffle(uint256 id) external {
@@ -291,7 +288,7 @@ contract SettlementReentrancyAttacker {
                 reenterSucceeded = true;
             } catch {}
         } else if (mode == 1) {
-            try ys.voidRaffle(targetId) {
+            try ys.closeAndCommit(targetId) {
                 reenterSucceeded = true;
             } catch {}
         } else {

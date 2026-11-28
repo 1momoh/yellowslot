@@ -21,6 +21,21 @@ import {
     RevertingBlockHistory
 } from "./mocks/TestMocks.sol";
 
+contract RaffleCapHarness is YellowSlot {
+    constructor(address registry, address operator, address history)
+        YellowSlot(registry, operator, new address[](0), 20, history)
+    {}
+
+    function seedEntrantsToOneBelowCap(uint256 id) external {
+        for (uint256 i; i < MAX_ENTRANTS - 1; ++i) {
+            address agent = address(uint160(0xB000 + i));
+            bytes32 label = bytes32(uint256(uint160(agent)));
+            _raffleEntrants[id].push(Entrant(agent, label));
+            _raffleEntered[id][label] = true;
+        }
+    }
+}
+
 contract YellowSlotTest is Test {
     address public constant EIP2935_HISTORY = 0x0000F90827F1C53a10cb7A02335B175320002935;
 
@@ -39,7 +54,6 @@ contract YellowSlotTest is Test {
     address public nonHolder = makeAddr("nonHolder");
 
     uint64 public constant COMMIT_DELAY = 20;
-    uint256 public constant DEFAULT_BOUNTY = 0.0005 ether;
     bytes32 public constant TERMS_HASH = keccak256("ys-terms/1:canonical");
 
     function setUp() public {
@@ -93,17 +107,14 @@ contract YellowSlotTest is Test {
         history.setHash(targetBlock + 2, h2);
     }
 
-    function _createDefaultBnbRaffle(uint32 maxEntrants) internal returns (uint256 id, uint64 endTime) {
+    function _createDefaultBnbRaffle(uint32 winnerCount) internal returns (uint256 id, uint64 endTime) {
         endTime = uint64(block.timestamp + 1 hours);
         vm.prank(creator);
-        id = ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, maxEntrants, TERMS_HASH, DEFAULT_BOUNTY
+        id = ys.createRaffle{value: 1 ether}(
+            address(0), 1 ether, endTime, winnerCount, TERMS_HASH
         );
     }
 
-    // -------------------------------------------------------------------------
-    // Constructor & Immutables (incl. BD-05 chainId 56/97 pin)
-    // -------------------------------------------------------------------------
 
     function test_ConstructorSetsImmutablesWithEIP2935() public view {
         assertEq(address(ys.registry()), address(registry));
@@ -112,8 +123,6 @@ contract YellowSlotTest is Test {
         assertEq(ys.historyContract(), EIP2935_HISTORY);
         assertTrue(ys.hasBlockHistory());
         assertEq(ys.revealWindowBlocks(), 7_800);
-        assertEq(ys.MIN_DRAW_BOUNTY(), 0.0005 ether);
-        assertEq(ys.MAX_DRAW_BOUNTY(), 0.05 ether);
         assertTrue(ys.allowedTokens(address(usdt)));
         assertEq(ys.raffleCount(), 0);
         assertEq(ys.slotDropCount(), 0);
@@ -186,89 +195,6 @@ contract YellowSlotTest is Test {
         new YellowSlot(address(registry), operator, badTokens, 20, EIP2935_HISTORY);
     }
 
-    // -------------------------------------------------------------------------
-    // Raffle Creation, Bounty Bounds, Validation, Unknown IDs
-    // -------------------------------------------------------------------------
-
-    function test_CreateRaffleBountyMinAndMaxBounds() public {
-        uint64 endTime = uint64(block.timestamp + 1 hours);
-
-        // Zero bounty rejected (BD-01 / DS-H1)
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.DrawBountyTooLow.selector);
-        ys.createRaffle{value: 1 ether}(address(0), 1 ether, endTime, 10, TERMS_HASH, 0);
-
-        // Just below MIN_DRAW_BOUNTY rejected
-        uint256 tooLow = ys.MIN_DRAW_BOUNTY() - 1;
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.DrawBountyTooLow.selector);
-        ys.createRaffle{value: 1 ether + tooLow}(address(0), 1 ether, endTime, 10, TERMS_HASH, tooLow);
-
-        // Above MAX_DRAW_BOUNTY rejected
-        uint256 tooHigh = ys.MAX_DRAW_BOUNTY() + 1;
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.DrawBountyTooHigh.selector);
-        ys.createRaffle{value: 1 ether + tooHigh}(address(0), 1 ether, endTime, 10, TERMS_HASH, tooHigh);
-
-        // Exact MIN_DRAW_BOUNTY succeeds
-        uint256 minB = ys.MIN_DRAW_BOUNTY();
-        vm.prank(creator);
-        uint256 idMin = ys.createRaffle{value: 1 ether + minB}(address(0), 1 ether, endTime, 10, TERMS_HASH, minB);
-        assertEq(ys.getRaffle(idMin).drawBounty, minB);
-
-        // Exact MAX_DRAW_BOUNTY succeeds
-        uint256 maxB = ys.MAX_DRAW_BOUNTY();
-        vm.prank(creator);
-        uint256 idMax = ys.createRaffle{value: 1 ether + maxB}(address(0), 1 ether, endTime, 10, TERMS_HASH, maxB);
-        assertEq(ys.getRaffle(idMax).drawBounty, maxB);
-        assertEq(ys.raffleCount(), 2);
-    }
-
-    function test_CreateRaffleMsgValueAndParamValidation() public {
-        uint64 endTime = uint64(block.timestamp + 1 hours);
-
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.InvalidAmount.selector);
-        ys.createRaffle{value: DEFAULT_BOUNTY}(address(0), 0, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY);
-
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.InvalidEndTime.selector);
-        ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, uint64(block.timestamp), 10, TERMS_HASH, DEFAULT_BOUNTY
-        );
-
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.InvalidMaxEntrants.selector);
-        ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, 0, TERMS_HASH, DEFAULT_BOUNTY
-        );
-
-        uint32 overMaxEntrants = ys.MAX_ENTRANTS() + 1;
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.InvalidMaxEntrants.selector);
-        ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, overMaxEntrants, TERMS_HASH, DEFAULT_BOUNTY
-        );
-
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.InvalidTermsHash.selector);
-        ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, 10, bytes32(0), DEFAULT_BOUNTY
-        );
-
-        // msg.value mismatch for BNB prize
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.InvalidMsgValue.selector);
-        ys.createRaffle{value: 1 ether}(address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY);
-
-        // msg.value mismatch for ERC-20 prize
-        vm.startPrank(creator);
-        usdt.approve(address(ys), 100 ether);
-        vm.expectRevert(YellowSlot.InvalidMsgValue.selector);
-        ys.createRaffle{value: 0}(address(usdt), 100 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY);
-        vm.stopPrank();
-    }
-
     function test_CreateRaffleFeeOnTransferRejected() public {
         vm.prank(operator);
         ys.setTokenAllowed(address(feeToken), true);
@@ -276,8 +202,8 @@ contract YellowSlotTest is Test {
         vm.startPrank(creator);
         feeToken.approve(address(ys), 100 ether);
         vm.expectRevert(YellowSlot.UnexpectedTokenBalanceDelta.selector);
-        ys.createRaffle{value: DEFAULT_BOUNTY}(
-            address(feeToken), 100 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH, DEFAULT_BOUNTY
+        ys.createRaffle(
+            address(feeToken), 100 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH
         );
         vm.stopPrank();
     }
@@ -292,9 +218,6 @@ contract YellowSlotTest is Test {
 
         vm.expectRevert(YellowSlot.RaffleNotFound.selector);
         ys.draw(999);
-
-        vm.expectRevert(YellowSlot.RaffleNotFound.selector);
-        ys.voidRaffle(999);
 
         vm.expectRevert(YellowSlot.RaffleNotFound.selector);
         ys.refundEmpty(999);
@@ -320,8 +243,8 @@ contract YellowSlotTest is Test {
         assertEq(ys.entrantCount(id), 2);
 
         vm.prank(charlie);
-        vm.expectRevert(YellowSlot.RaffleFull.selector);
         ys.enterRaffle(id);
+        assertEq(ys.entrantCount(id), 3);
     }
 
     function test_AgentIdBalanceZeroRejectedEvenWithHandle() public {
@@ -333,8 +256,8 @@ contract YellowSlotTest is Test {
         cfgReg.setBalance(alice, 0);
 
         vm.prank(creator);
-        uint256 id = customYs.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH, DEFAULT_BOUNTY
+        uint256 id = customYs.createRaffle{value: 1 ether}(
+            address(0), 1 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH
         );
 
         vm.prank(alice);
@@ -349,105 +272,13 @@ contract YellowSlotTest is Test {
         malReg.setBalance(alice, 1);
 
         vm.prank(creator);
-        uint256 id = customYs.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH, DEFAULT_BOUNTY
+        uint256 id = customYs.createRaffle{value: 1 ether}(
+            address(0), 1 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH
         );
 
         vm.prank(alice);
         customYs.enterRaffle(id);
         assertEq(customYs.entrantCount(id), 1);
-    }
-
-    // -------------------------------------------------------------------------
-    // closeAndCommit & Finality Guard (+6) & Exact Window Edges
-    // -------------------------------------------------------------------------
-
-    function test_CloseAndCommitGuardsAndEarlyFullCommit() public {
-        (uint256 id,) = _createDefaultBnbRaffle(2);
-
-        assertFalse(ys.canCommit(id));
-        vm.expectRevert(YellowSlot.NoEntrants.selector);
-        ys.closeAndCommit(id);
-
-        vm.prank(alice);
-        ys.enterRaffle(id);
-        assertFalse(ys.canCommit(id));
-        vm.expectRevert(YellowSlot.RaffleNotClosable.selector);
-        ys.closeAndCommit(id);
-
-        vm.prank(bob);
-        ys.enterRaffle(id);
-        assertTrue(ys.canCommit(id));
-
-        uint64 expectedTarget = uint64(block.number) + COMMIT_DELAY;
-        vm.prank(keeper);
-        uint64 target = ys.closeAndCommit(id);
-        assertEq(target, expectedTarget);
-
-        YellowSlot.Raffle memory r = ys.getRaffle(id);
-        assertEq(uint8(r.state), uint8(YellowSlot.RaffleState.Committed));
-        assertEq(r.targetBlock, expectedTarget);
-        assertEq(ys.revealDeadlineBlock(id), expectedTarget + 7_800);
-        assertFalse(ys.canCommit(id));
-
-        vm.expectRevert(YellowSlot.RaffleNotOpen.selector);
-        ys.closeAndCommit(id);
-
-        vm.prank(charlie);
-        vm.expectRevert(YellowSlot.RaffleNotOpen.selector);
-        ys.enterRaffle(id);
-    }
-
-    function test_DrawFinalityGuardTargetPlus5RejectedTargetPlus6Succeeds() public {
-        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(10);
-
-        vm.prank(alice);
-        ys.enterRaffle(id);
-        vm.prank(bob);
-        ys.enterRaffle(id);
-        vm.prank(charlie);
-        ys.enterRaffle(id);
-
-        vm.warp(endTime);
-        uint64 target = ys.closeAndCommit(id);
-
-        // target..target+5 all rejected
-        for (uint256 offset = 0; offset <= 5; ++offset) {
-            vm.roll(target + offset);
-            assertFalse(ys.canDraw(id));
-            vm.expectRevert(YellowSlot.DrawTooEarly.selector);
-            ys.draw(id);
-        }
-
-        // target + 6 succeeds via native blockhash
-        bytes32 h0 = keccak256("block_h0");
-        bytes32 h1 = keccak256("block_h1");
-        bytes32 h2 = keccak256("block_h2");
-        vm.roll(target + 6);
-        _setBlockHashes(target, h0, h1, h2);
-        assertTrue(ys.canDraw(id));
-
-        bytes32 expectedSeed = keccak256(abi.encode(h0, h1, h2, id, uint256(3), address(ys), block.chainid));
-        uint32 expectedIdx = uint32(uint256(expectedSeed) % 3);
-        (address expectedWinner,) = ys.entrantAt(id, expectedIdx);
-
-        uint256 winnerBalBefore = expectedWinner.balance;
-        uint256 keeperBalBefore = keeper.balance;
-
-        vm.expectEmit(true, true, true, true);
-        emit YellowSlot.RaffleDrawn(id, expectedSeed, expectedIdx, expectedWinner, keeper);
-        vm.prank(keeper);
-        ys.draw(id);
-
-        YellowSlot.Raffle memory r = ys.getRaffle(id);
-        assertEq(uint8(r.state), uint8(YellowSlot.RaffleState.Completed));
-        assertEq(r.seed, expectedSeed);
-        assertEq(r.winnerIndex, expectedIdx);
-        assertEq(r.winner, expectedWinner);
-        assertEq(expectedWinner.balance, winnerBalBefore + 1 ether);
-        assertEq(keeper.balance, keeperBalBefore + DEFAULT_BOUNTY);
-        assertFalse(ys.canDraw(id));
-        assertFalse(ys.canVoid(id));
     }
 
     function test_DrawNativeHistoryTransitionBoundaries256To259() public {
@@ -465,6 +296,7 @@ contract YellowSlotTest is Test {
             vm.prank(alice);
             ys.enterRaffle(id);
             vm.warp(endTime);
+            vm.prank(creator);
             uint64 t = ys.closeAndCommit(id);
 
             vm.roll(t + offset);
@@ -475,12 +307,13 @@ contract YellowSlotTest is Test {
             history.setHash(t + 1, e1);
             history.setHash(t + 2, e2);
 
+            vm.prank(creator);
             ys.draw(id);
 
             bytes32 expH0 = (offset <= 256) ? n0 : e0;
             bytes32 expH1 = (offset <= 257) ? n1 : e1;
             bytes32 expH2 = (offset <= 258) ? n2 : e2;
-            bytes32 expectedSeed = keccak256(abi.encode(expH0, expH1, expH2, id, uint256(1), address(ys), block.chainid));
+            bytes32 expectedSeed = keccak256(abi.encode(expH0, expH1, expH2, id, uint256(1), address(ys), block.chainid, uint256(t)));
             assertEq(ys.getRaffle(id).seed, expectedSeed);
             vm.revertToState(snap);
         }
@@ -492,6 +325,7 @@ contract YellowSlotTest is Test {
         vm.prank(alice);
         ys.enterRaffle(id1);
         vm.warp(endTime);
+        vm.prank(creator);
         uint64 t1 = ys.closeAndCommit(id1);
         vm.roll(t1 + 6);
         vm.setBlockhash(t1, bytes32(0));
@@ -500,6 +334,7 @@ contract YellowSlotTest is Test {
 
         uint256 balBefore = address(ys).balance;
         vm.expectRevert(abi.encodeWithSelector(YellowSlot.BlockHashUnavailable.selector, uint256(t1)));
+        vm.prank(creator);
         ys.draw(id1);
         assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Committed));
         assertEq(address(ys).balance, balBefore);
@@ -508,15 +343,17 @@ contract YellowSlotTest is Test {
         ZeroBlockHistory zeroHist = new ZeroBlockHistory();
         YellowSlot ysZero = new YellowSlot(address(registry), operator, new address[](0), COMMIT_DELAY, address(zeroHist));
         vm.prank(creator);
-        uint256 idZ = ysZero.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH, DEFAULT_BOUNTY
+        uint256 idZ = ysZero.createRaffle{value: 1 ether}(
+            address(0), 1 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH
         );
         vm.prank(alice);
         ysZero.enterRaffle(idZ);
         vm.warp(block.timestamp + 1 hours);
+        vm.prank(creator);
         uint64 tZ = ysZero.closeAndCommit(idZ);
         vm.roll(tZ + 300);
         vm.expectRevert(abi.encodeWithSelector(YellowSlot.BlockHashUnavailable.selector, uint256(tZ)));
+        vm.prank(creator);
         ysZero.draw(idZ);
         assertEq(uint8(ysZero.getRaffle(idZ).state), uint8(YellowSlot.RaffleState.Committed));
 
@@ -524,15 +361,17 @@ contract YellowSlotTest is Test {
         MalformedBlockHistory malHist = new MalformedBlockHistory();
         YellowSlot ysMal = new YellowSlot(address(registry), operator, new address[](0), COMMIT_DELAY, address(malHist));
         vm.prank(creator);
-        uint256 idM = ysMal.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH, DEFAULT_BOUNTY
+        uint256 idM = ysMal.createRaffle{value: 1 ether}(
+            address(0), 1 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH
         );
         vm.prank(alice);
         ysMal.enterRaffle(idM);
         vm.warp(block.timestamp + 1 hours);
+        vm.prank(creator);
         uint64 tM = ysMal.closeAndCommit(idM);
         vm.roll(tM + 300);
         vm.expectRevert(abi.encodeWithSelector(YellowSlot.BlockHashUnavailable.selector, uint256(tM)));
+        vm.prank(creator);
         ysMal.draw(idM);
         assertEq(uint8(ysMal.getRaffle(idM).state), uint8(YellowSlot.RaffleState.Committed));
 
@@ -540,15 +379,17 @@ contract YellowSlotTest is Test {
         RevertingBlockHistory revHist = new RevertingBlockHistory();
         YellowSlot ysRev = new YellowSlot(address(registry), operator, new address[](0), COMMIT_DELAY, address(revHist));
         vm.prank(creator);
-        uint256 idR = ysRev.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH, DEFAULT_BOUNTY
+        uint256 idR = ysRev.createRaffle{value: 1 ether}(
+            address(0), 1 ether, uint64(block.timestamp + 1 hours), 10, TERMS_HASH
         );
         vm.prank(alice);
         ysRev.enterRaffle(idR);
         vm.warp(block.timestamp + 1 hours);
+        vm.prank(creator);
         uint64 tR = ysRev.closeAndCommit(idR);
         vm.roll(tR + 300);
         vm.expectRevert(abi.encodeWithSelector(YellowSlot.BlockHashUnavailable.selector, uint256(tR)));
+        vm.prank(creator);
         ysRev.draw(idR);
         assertEq(uint8(ysRev.getRaffle(idR).state), uint8(YellowSlot.RaffleState.Committed));
     }
@@ -556,8 +397,8 @@ contract YellowSlotTest is Test {
     function test_DrawAtExact7800DeadlineSucceedsAnd7801Expires() public {
         (uint256 id1, uint64 endTime) = _createDefaultBnbRaffle(10);
         vm.prank(creator);
-        uint256 id2 = ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        uint256 id2 = ys.createRaffle{value: 1 ether}(
+            address(0), 1 ether, endTime, 10, TERMS_HASH
         );
 
         vm.prank(alice);
@@ -566,7 +407,9 @@ contract YellowSlotTest is Test {
         ys.enterRaffle(id2);
 
         vm.warp(endTime);
+        vm.prank(creator);
         uint64 t1 = ys.closeAndCommit(id1);
+        vm.prank(creator);
         uint64 t2 = ys.closeAndCommit(id2);
 
         // Exact deadline: t1 + 7800 -> succeeds
@@ -574,312 +417,23 @@ contract YellowSlotTest is Test {
         history.setHash(t1, keccak256("d0"));
         history.setHash(t1 + 1, keccak256("d1"));
         history.setHash(t1 + 2, keccak256("d2"));
-        assertTrue(ys.canDraw(id1));
-        assertFalse(ys.canVoid(id1));
-        ys.draw(id1);
-        assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Completed));
-
-        // 1 block past deadline: t2 + 7801 -> reverts RevealWindowExpired and becomes voidable
-        vm.roll(t2 + 7_801);
-        assertFalse(ys.canDraw(id2));
-        assertTrue(ys.canVoid(id2));
-        vm.expectRevert(YellowSlot.RevealWindowExpired.selector);
-        ys.draw(id2);
-    }
-
-    function test_DrawWithoutHistoryExact250SucceedsAnd251Voids() public {
-        YellowSlot ysNoHist = new YellowSlot(address(registry), operator, new address[](0), COMMIT_DELAY, address(0));
-        uint64 endTime = uint64(block.timestamp + 1 hours);
-
-        vm.startPrank(creator);
-        uint256 id1 = ysNoHist.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
-        );
-        uint256 id2 = ysNoHist.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
-        );
-        vm.stopPrank();
-
-        vm.prank(alice);
-        ysNoHist.enterRaffle(id1);
-        vm.prank(alice);
-        ysNoHist.enterRaffle(id2);
-
-        vm.warp(endTime);
-        uint64 t1 = ysNoHist.closeAndCommit(id1);
-        uint64 t2 = ysNoHist.closeAndCommit(id2);
-        assertEq(ysNoHist.revealDeadlineBlock(id1), t1 + 250);
-
-        // At t1 + 250: draw succeeds via native blockhash
-        vm.roll(t1 + 250);
-        vm.setBlockhash(t1, keccak256("nh0"));
-        vm.setBlockhash(t1 + 1, keccak256("nh1"));
-        vm.setBlockhash(t1 + 2, keccak256("nh2"));
-        assertTrue(ysNoHist.canDraw(id1));
-        assertFalse(ysNoHist.canVoid(id1));
-        ysNoHist.draw(id1);
-        assertEq(uint8(ysNoHist.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Completed));
-
-        // At t2 + 251: draw reverts and void succeeds
-        vm.roll(t2 + 251);
-        assertFalse(ysNoHist.canDraw(id2));
-        assertTrue(ysNoHist.canVoid(id2));
-        vm.expectRevert(YellowSlot.RevealWindowExpired.selector);
-        ysNoHist.draw(id2);
-
-        uint256 creatorBefore = creator.balance;
-        ysNoHist.voidRaffle(id2);
-        assertEq(uint8(ysNoHist.getRaffle(id2).state), uint8(YellowSlot.RaffleState.Voided));
-        assertEq(creator.balance, creatorBefore + 1 ether + DEFAULT_BOUNTY);
-    }
-
-    function test_MultiBlockSeedUsesAllThreeHashes() public {
-        uint64 endTime = uint64(block.timestamp + 1 hours);
-        bytes32 baseH0 = keccak256("base0");
-        bytes32 baseH1 = keccak256("base1");
-        bytes32 baseH2 = keccak256("base2");
-
-        bytes32[4] memory seeds;
-        uint256 snap = vm.snapshotState();
-
-        for (uint256 variant = 0; variant < 4; ++variant) {
-            vm.revertToState(snap);
-            vm.prank(creator);
-            uint256 id = ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-                address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
-            );
-            vm.prank(alice);
-            ys.enterRaffle(id);
-            vm.prank(bob);
-            ys.enterRaffle(id);
-            vm.prank(charlie);
-            ys.enterRaffle(id);
-
-            vm.warp(endTime);
-            uint64 target = ys.closeAndCommit(id);
-            vm.roll(target + 6);
-
-            bytes32 h0 = variant == 1 ? keccak256("alt0") : baseH0;
-            bytes32 h1 = variant == 2 ? keccak256("alt1") : baseH1;
-            bytes32 h2 = variant == 3 ? keccak256("alt2") : baseH2;
-            _setBlockHashes(target, h0, h1, h2);
-
-            ys.draw(id);
-            seeds[variant] = ys.getRaffle(id).seed;
-        }
-
-        assertNotEq(seeds[0], seeds[1]);
-        assertNotEq(seeds[0], seeds[2]);
-        assertNotEq(seeds[0], seeds[3]);
-        assertNotEq(seeds[1], seeds[2]);
-        assertNotEq(seeds[1], seeds[3]);
-        assertNotEq(seeds[2], seeds[3]);
-    }
-
-    function test_ReverseOrderSettlementOfIndependentRaffles() public {
-        (uint256 id1, uint64 endTime) = _createDefaultBnbRaffle(10);
         vm.prank(creator);
-        uint256 id2 = ys.createRaffle{value: 2 ether + DEFAULT_BOUNTY}(
-            address(0), 2 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
-        );
-
-        vm.prank(alice);
-        ys.enterRaffle(id1);
-        vm.prank(bob);
-        ys.enterRaffle(id2);
-
-        vm.warp(endTime);
-        uint64 t1 = ys.closeAndCommit(id1);
-        uint64 t2 = ys.closeAndCommit(id2);
-
-        vm.roll(t2 + 6);
-        _setBlockHashes(t1, keccak256("rev0"), keccak256("rev1"), keccak256("rev2"));
-
-        // Draw id2 BEFORE id1
-        uint256 bobBefore = bob.balance;
-        uint256 aliceBefore = alice.balance;
-        ys.draw(id2);
-        assertEq(ys.getRaffle(id2).winner, bob);
-        assertEq(bob.balance, bobBefore + 2 ether);
-        assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Committed));
-
+        assertTrue(ys.canDraw(id1));
+        vm.prank(creator);
+        assertFalse(ys.canCommit(id1));
+        vm.prank(creator);
         ys.draw(id1);
-        assertEq(ys.getRaffle(id1).winner, alice);
-        assertEq(alice.balance, aliceBefore + 1 ether);
-    }
-
-    // -------------------------------------------------------------------------
-    // Credit Fallbacks, Gas-Burning / Reentrant Receivers, ERC-20 Path
-    // -------------------------------------------------------------------------
-
-    function test_DrawPrizeAndBountyCreditFallbacksAndEventPayee() public {
-        RevertingReceiver revWinner = new RevertingReceiver();
-        RevertingReceiver revKeeper = new RevertingReceiver();
-        registry.mintTo("revwinner", address(revWinner));
-
-        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(10);
-        revWinner.enterRaffle(ys, id);
-        vm.warp(endTime);
-        uint64 target = ys.closeAndCommit(id);
-        vm.roll(target + 6);
-        bytes32 h0 = keccak256("r0");
-        bytes32 h1 = keccak256("r1");
-        bytes32 h2 = keccak256("r2");
-        _setBlockHashes(target, h0, h1, h2);
-
-        bytes32 expectedSeed = keccak256(abi.encode(h0, h1, h2, id, uint256(1), address(ys), block.chainid));
-
-        // Bounty fails -> BountyCredited emitted AND RaffleDrawn.bountyPaidTo == address(0)
-        vm.expectEmit(true, true, true, true);
-        emit YellowSlot.PrizeCredited(id, address(revWinner), address(0), 1 ether);
-        vm.expectEmit(true, true, false, true);
-        emit YellowSlot.BountyCredited(id, address(revKeeper), DEFAULT_BOUNTY);
-        vm.expectEmit(true, true, true, true);
-        emit YellowSlot.RaffleDrawn(id, expectedSeed, 0, address(revWinner), address(0));
-        revKeeper.draw(ys, id);
-
-        assertEq(ys.credits(address(revWinner), address(0)), 1 ether);
-        assertEq(ys.credits(address(revKeeper), address(0)), DEFAULT_BOUNTY);
-
-        // Native withdraw reverts for RevertingReceiver and preserves credit
-        vm.expectRevert(YellowSlot.NativeTransferFailed.selector);
-        revWinner.withdraw(ys, address(0));
-        assertEq(ys.credits(address(revWinner), address(0)), 1 ether);
-
-        // Redeem via withdrawTo an EOA
-        uint256 aliceBefore = alice.balance;
-        revWinner.withdrawTo(ys, address(0), alice);
-        assertEq(alice.balance, aliceBefore + 1 ether);
-        assertEq(ys.credits(address(revWinner), address(0)), 0);
-
-        uint256 bobBefore = bob.balance;
-        revKeeper.withdrawTo(ys, address(0), bob);
-        assertEq(bob.balance, bobBefore + DEFAULT_BOUNTY);
-        assertEq(ys.credits(address(revKeeper), address(0)), 0);
-    }
-
-    function test_DrawGasBurningWinnerAndKeeperSettleCleanly() public {
-        GasBurnerReceiver burnWinner = new GasBurnerReceiver();
-        GasBurnerReceiver burnKeeper = new GasBurnerReceiver();
-        registry.mintTo("burnwinner", address(burnWinner));
-
-        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(10);
-        burnWinner.enterRaffle(ys, id);
-        vm.warp(endTime);
-        uint64 target = ys.closeAndCommit(id);
-        vm.roll(target + 6);
-        _setBlockHashes(target, keccak256("gb0"), keccak256("gb1"), keccak256("gb2"));
-
-        // Both winner and keeper burn all 50k gas stipend -> both credited cleanly
-        burnKeeper.draw(ys, id);
-        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Completed));
-        assertEq(ys.credits(address(burnWinner), address(0)), 1 ether);
-        assertEq(ys.credits(address(burnKeeper), address(0)), DEFAULT_BOUNTY);
-    }
-
-    function test_VoidGasBurningCreatorCreditsCleanly() public {
-        GasBurnerReceiver burnCreator = new GasBurnerReceiver();
-        registry.mintTo("burncreator", address(burnCreator));
-        vm.deal(address(burnCreator), 5 ether);
-
-        uint64 endTime = uint64(block.timestamp + 1 hours);
-        uint256 id = burnCreator.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            ys, address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
-        );
-        vm.prank(alice);
-        ys.enterRaffle(id);
-        vm.warp(endTime);
-        uint64 target = ys.closeAndCommit(id);
-        vm.roll(target + 7_801);
-
-        vm.expectEmit(true, true, true, true);
-        emit YellowSlot.ReturnCredited(id, address(burnCreator), address(0), 1 ether + DEFAULT_BOUNTY);
-        ys.voidRaffle(id);
-
-        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Voided));
-        assertEq(ys.credits(address(burnCreator), address(0)), 1 ether + DEFAULT_BOUNTY);
-    }
-
-    function test_DrawAndVoidReentrancyAttemptsBlocked() public {
-        SettlementReentrancyAttacker attacker = new SettlementReentrancyAttacker(ys);
-        registry.mintTo("sreenter", address(attacker));
-        vm.deal(address(attacker), 5 ether);
-
-        // 1. Reenter during draw
-        (uint256 id1, uint64 endTime) = _createDefaultBnbRaffle(10);
-        attacker.enterRaffle(id1);
-        attacker.configure(id1, 0);
-        vm.warp(endTime);
-        uint64 t1 = ys.closeAndCommit(id1);
-        vm.roll(t1 + 6);
-        _setBlockHashes(t1, keccak256("sr0"), keccak256("sr1"), keccak256("sr2"));
-
-        ys.draw(id1);
-        assertFalse(attacker.reenterSucceeded());
         assertEq(uint8(ys.getRaffle(id1).state), uint8(YellowSlot.RaffleState.Completed));
 
-        // 2. Reenter during voidRaffle
-        uint64 endTime2 = uint64(block.timestamp + 1 hours);
-        uint256 id2 = attacker.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime2, 10, TERMS_HASH, DEFAULT_BOUNTY
-        );
-        vm.prank(alice);
-        ys.enterRaffle(id2);
-        attacker.configure(id2, 1);
-        vm.warp(endTime2);
-        uint64 t2 = ys.closeAndCommit(id2);
+        // 1 block past deadline: t2 + 7801 -> reverts RevealWindowExpired and can be recommitted
         vm.roll(t2 + 7_801);
-
-        ys.voidRaffle(id2);
-        assertFalse(attacker.reenterSucceeded());
-        assertEq(uint8(ys.getRaffle(id2).state), uint8(YellowSlot.RaffleState.Voided));
-    }
-
-    function test_DrawInsufficientGasRevertsAtomically() public {
-        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(10);
-        vm.prank(alice);
-        ys.enterRaffle(id);
-        vm.warp(endTime);
-        uint64 target = ys.closeAndCommit(id);
-        vm.roll(target + 6);
-        _setBlockHashes(target, keccak256("ig0"), keccak256("ig1"), keccak256("ig2"));
-
-        // Supply less than required settlement gas reserve
-        vm.expectRevert();
-        ys.draw{gas: 160_000}(id);
-        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Committed));
-    }
-
-    function test_DrawERC20PrizeAndBountyAndDelistingDoesNotBlock() public {
-        uint64 endTime = uint64(block.timestamp + 1 hours);
-        vm.startPrank(creator);
-        usdt.approve(address(ys), 500 ether);
-        uint256 id = ys.createRaffle{value: DEFAULT_BOUNTY}(
-            address(usdt), 500 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
-        );
-        vm.stopPrank();
-
-        vm.prank(alice);
-        ys.enterRaffle(id);
-
-        vm.startPrank(operator);
-        ys.setTokenAllowed(address(usdt), false);
-        ys.setPaused(true);
-        vm.stopPrank();
-
-        vm.warp(endTime);
-        uint64 target = ys.closeAndCommit(id);
-        vm.roll(target + 6);
-        _setBlockHashes(target, keccak256("e0"), keccak256("e1"), keccak256("e2"));
-
-        uint256 aliceUsdtBefore = usdt.balanceOf(alice);
-        uint256 keeperBnbBefore = keeper.balance;
-
-        vm.prank(keeper);
-        ys.draw(id);
-
-        assertEq(usdt.balanceOf(alice), aliceUsdtBefore + 500 ether);
-        assertEq(keeper.balance, keeperBnbBefore + DEFAULT_BOUNTY);
+        vm.prank(creator);
+        assertFalse(ys.canDraw(id2));
+        vm.prank(creator);
+        assertTrue(ys.canCommit(id2));
+        vm.expectRevert(YellowSlot.RevealWindowExpired.selector);
+        vm.prank(creator);
+        ys.draw(id2);
     }
 
     function test_DrawERC20OutboundTaxFallbackAndTaxedWithdrawPreservesCredit() public {
@@ -891,8 +445,8 @@ contract YellowSlotTest is Test {
         uint64 endTime = uint64(block.timestamp + 1 hours);
         vm.startPrank(creator);
         toggleToken.approve(address(ys), 100 ether);
-        uint256 id = ys.createRaffle{value: DEFAULT_BOUNTY}(
-            address(toggleToken), 100 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        uint256 id = ys.createRaffle(
+            address(toggleToken), 100 ether, endTime, 1, TERMS_HASH
         );
         vm.stopPrank();
 
@@ -900,12 +454,16 @@ contract YellowSlotTest is Test {
         ys.enterRaffle(id);
 
         vm.warp(endTime);
+        vm.prank(creator);
         uint64 target = ys.closeAndCommit(id);
         vm.roll(target + 6);
         _setBlockHashes(target, keccak256("t0"), keccak256("t1"), keccak256("t2"));
 
         // Enable outbound tax -> push fails atomically and credits alice
         toggleToken.setTaxOutbound(true);
+        vm.prank(operator);
+        ys.setTokenAllowed(address(toggleToken), false);
+        vm.prank(creator);
         ys.draw(id);
         assertEq(ys.credits(alice, address(toggleToken)), 100 ether);
 
@@ -922,162 +480,6 @@ contract YellowSlotTest is Test {
         assertEq(toggleToken.balanceOf(alice), 100 ether);
         assertEq(ys.credits(alice, address(toggleToken)), 0);
     }
-
-    function test_VoidFallbackAcrossBothERC20AndNativeLegsEmitsReturnCredited() public {
-        ToggleOutboundFeeERC20 toggleToken = new ToggleOutboundFeeERC20();
-        RevertingReceiver revCreator = new RevertingReceiver();
-        registry.mintTo("revcreator1", address(revCreator));
-        vm.deal(address(revCreator), 2 ether);
-        toggleToken.mint(address(revCreator), 200 ether);
-
-        vm.prank(operator);
-        ys.setTokenAllowed(address(toggleToken), true);
-
-        vm.prank(address(revCreator));
-        toggleToken.approve(address(ys), 200 ether);
-
-        uint64 endTime = uint64(block.timestamp + 1 hours);
-        uint256 id = revCreator.createRaffle{value: DEFAULT_BOUNTY}(
-            ys, address(toggleToken), 200 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
-        );
-
-        vm.prank(alice);
-        ys.enterRaffle(id);
-        vm.warp(endTime);
-        uint64 target = ys.closeAndCommit(id);
-        vm.roll(target + 7_801);
-
-        toggleToken.setTaxOutbound(true);
-
-        vm.expectEmit(true, true, true, true);
-        emit YellowSlot.ReturnCredited(id, address(revCreator), address(toggleToken), 200 ether);
-        vm.expectEmit(true, true, true, true);
-        emit YellowSlot.ReturnCredited(id, address(revCreator), address(0), DEFAULT_BOUNTY);
-        ys.voidRaffle(id);
-
-        assertEq(ys.credits(address(revCreator), address(toggleToken)), 200 ether);
-        assertEq(ys.credits(address(revCreator), address(0)), DEFAULT_BOUNTY);
-    }
-
-    // -------------------------------------------------------------------------
-    // voidRaffle, refundEmpty, No Uncommitted Void Escape, No Re-roll
-    // -------------------------------------------------------------------------
-
-    function test_VoidAfterRevealWindowReturnsPrizeAndBountyNoReroll() public {
-        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(10);
-
-        vm.prank(alice);
-        ys.enterRaffle(id);
-
-        vm.warp(endTime);
-        uint64 target = ys.closeAndCommit(id);
-
-        vm.roll(target + 7_800);
-        assertFalse(ys.canVoid(id));
-        vm.expectRevert(YellowSlot.RaffleNotVoidable.selector);
-        ys.voidRaffle(id);
-
-        vm.prank(operator);
-        ys.setPaused(true);
-
-        vm.roll(target + 7_801);
-        assertTrue(ys.canVoid(id));
-        uint256 creatorBefore = creator.balance;
-
-        vm.prank(keeper);
-        ys.voidRaffle(id);
-
-        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Voided));
-        assertEq(creator.balance, creatorBefore + 1 ether + DEFAULT_BOUNTY);
-
-        vm.expectRevert(YellowSlot.RaffleNotOpen.selector);
-        ys.closeAndCommit(id);
-        vm.expectRevert(YellowSlot.RaffleNotCommitted.selector);
-        ys.draw(id);
-        vm.expectRevert(YellowSlot.RaffleNotVoidable.selector);
-        ys.voidRaffle(id);
-    }
-
-    function test_NoUncommittedVoidWithEntrantsEvenAfter30Days() public {
-        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(10);
-
-        vm.prank(alice);
-        ys.enterRaffle(id);
-
-        // Even 30 days after endTime, an uncommitted raffle with entrants CANNOT be voided or refunded
-        vm.warp(uint256(endTime) + 30 days);
-        assertFalse(ys.canVoid(id));
-        assertFalse(ys.canRefundEmpty(id));
-        assertTrue(ys.canCommit(id));
-
-        vm.expectRevert(YellowSlot.RaffleNotVoidable.selector);
-        ys.voidRaffle(id);
-
-        vm.expectRevert(YellowSlot.HasEntrants.selector);
-        ys.refundEmpty(id);
-
-        // It can still be committed and drawn normally
-        uint64 target = ys.closeAndCommit(id);
-        vm.roll(target + 6);
-        _setBlockHashes(target, keccak256("u0"), keccak256("u1"), keccak256("u2"));
-        ys.draw(id);
-        assertEq(ys.getRaffle(id).winner, alice);
-    }
-
-    function test_RefundEmptyReturnsPrizeAndBountyWithCreditFallbackAndEvent() public {
-        RevertingReceiver revCreator = new RevertingReceiver();
-        registry.mintTo("revcreator2", address(revCreator));
-        vm.deal(address(revCreator), 5 ether);
-
-        uint64 endTime = uint64(block.timestamp + 1 hours);
-        uint256 id = revCreator.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            ys, address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
-        );
-
-        assertFalse(ys.canRefundEmpty(id));
-        vm.expectRevert(YellowSlot.RaffleNotEnded.selector);
-        ys.refundEmpty(id);
-
-        vm.prank(operator);
-        ys.setPaused(true);
-
-        vm.warp(endTime);
-        assertTrue(ys.canRefundEmpty(id));
-        assertFalse(ys.canVoid(id));
-
-        vm.expectEmit(true, true, true, true);
-        emit YellowSlot.ReturnCredited(id, address(revCreator), address(0), 1 ether + DEFAULT_BOUNTY);
-        ys.refundEmpty(id);
-
-        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Refunded));
-        assertEq(ys.credits(address(revCreator), address(0)), 1 ether + DEFAULT_BOUNTY);
-    }
-
-    function test_DelistedTokenRefundEmptyAndWithdrawWork() public {
-        uint64 endTime = uint64(block.timestamp + 1 hours);
-        vm.startPrank(creator);
-        usdt.approve(address(ys), 100 ether);
-        uint256 id = ys.createRaffle{value: DEFAULT_BOUNTY}(
-            address(usdt), 100 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
-        );
-        vm.stopPrank();
-
-        // Operator delists USDT
-        vm.prank(operator);
-        ys.setTokenAllowed(address(usdt), false);
-
-        vm.warp(endTime);
-        uint256 creatorUsdtBefore = usdt.balanceOf(creator);
-        uint256 creatorBnbBefore = creator.balance;
-        ys.refundEmpty(id);
-
-        assertEq(usdt.balanceOf(creator), creatorUsdtBefore + 100 ether);
-        assertEq(creator.balance, creatorBnbBefore + DEFAULT_BOUNTY);
-    }
-
-    // -------------------------------------------------------------------------
-    // Slot Drops Parity Tests
-    // -------------------------------------------------------------------------
 
     function test_SlotDropsFCFSNumberingDuplicateAndFullRejection() public {
         uint64 endTime = uint64(block.timestamp + 2 hours);
@@ -1241,10 +643,6 @@ contract YellowSlotTest is Test {
         assertTrue(ys.hasClaimedSlot(id, expectedKey));
     }
 
-    // -------------------------------------------------------------------------
-    // Withdrawals & Invalid Destinations
-    // -------------------------------------------------------------------------
-
     function test_WithdrawValidationAndInvalidDestinations() public {
         // Nothing to withdraw
         vm.prank(alice);
@@ -1281,12 +679,14 @@ contract YellowSlotTest is Test {
         registry.mintTo("attacker", address(attacker));
         attacker.setRejectOnReceive(true);
 
-        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(10);
+        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(1);
         attacker.enterRaffle(id);
         vm.warp(endTime);
+        vm.prank(creator);
         uint64 target = ys.closeAndCommit(id);
         vm.roll(target + 6);
         _setBlockHashes(target, keccak256("a0"), keccak256("a1"), keccak256("a2"));
+        vm.prank(creator);
         ys.draw(id);
 
         assertEq(ys.credits(address(attacker), address(0)), 1 ether);
@@ -1298,15 +698,11 @@ contract YellowSlotTest is Test {
         assertEq(address(attacker).balance, 1 ether);
     }
 
-    // -------------------------------------------------------------------------
-    // Complete Pause Matrix & Operator Powers
-    // -------------------------------------------------------------------------
-
     function test_PauseMatrixBlocksEntryClaimsCreationButAllowsCloseWithdrawAndSettlement() public {
         uint64 endTime = uint64(block.timestamp + 1 hours);
         vm.startPrank(creator);
-        uint256 raffleId = ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        uint256 raffleId = ys.createRaffle{value: 1 ether}(
+            address(0), 1 ether, endTime, 10, TERMS_HASH
         );
         uint256 dropId = ys.createSlotDrop(address(0), 0.1 ether, 5, endTime, TERMS_HASH);
         vm.stopPrank();
@@ -1332,8 +728,8 @@ contract YellowSlotTest is Test {
         // Blocked while paused: createRaffle, enterRaffle, createSlotDrop, claimSlot
         vm.prank(creator);
         vm.expectRevert(YellowSlot.ContractPaused.selector);
-        ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        ys.createRaffle{value: 1 ether}(
+            address(0), 1 ether, endTime, 10, TERMS_HASH
         );
 
         vm.prank(alice);
@@ -1357,90 +753,6 @@ contract YellowSlotTest is Test {
         vm.prank(creator);
         ys.withdraw(address(0));
         assertEq(creator.balance, creatorBefore + 0.1 ether);
-    }
-
-    // -------------------------------------------------------------------------
-    // Max Entrants & Fuzz Tests
-    // -------------------------------------------------------------------------
-
-    function test_CreateSlotDropValidation() public {
-        uint64 endTime = uint64(block.timestamp + 1 hours);
-
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.InvalidPayToken.selector);
-        ys.createSlotDrop(address(usdt), 0, 5, endTime, TERMS_HASH);
-
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.TokenNotAllowed.selector);
-        ys.createSlotDrop(address(feeToken), 1 ether, 5, endTime, TERMS_HASH);
-
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.InvalidMaxSlots.selector);
-        ys.createSlotDrop(address(0), 0, 0, endTime, TERMS_HASH);
-
-        uint32 overMaxSlots = ys.MAX_SLOTS() + 1;
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.InvalidMaxSlots.selector);
-        ys.createSlotDrop(address(0), 0, overMaxSlots, endTime, TERMS_HASH);
-
-        vm.prank(creator);
-        vm.expectRevert(YellowSlot.InvalidTermsHash.selector);
-        ys.createSlotDrop(address(0), 0, 5, endTime, bytes32(0));
-    }
-
-    function test_MaxEntrantsFillAndCommit() public {
-        uint32 cap = 25;
-        (uint256 id,) = _createDefaultBnbRaffle(cap);
-
-        for (uint256 i = 0; i < cap; ++i) {
-            address entrant = address(uint160(0xB000 + i));
-            registry.mintTo(string.concat("agent", vm.toString(i)), entrant);
-            vm.prank(entrant);
-            ys.enterRaffle(id);
-        }
-
-        assertEq(ys.entrantCount(id), cap);
-        assertTrue(ys.canCommit(id));
-        uint64 t = ys.closeAndCommit(id);
-        vm.roll(t + 6);
-        _setBlockHashes(t, keccak256("m0"), keccak256("m1"), keccak256("m2"));
-        ys.draw(id);
-        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Completed));
-    }
-
-    function testFuzz_EntrantCountAndSeedWinnerSelection(
-        uint8 rawCount,
-        bytes32 h0,
-        bytes32 h1,
-        bytes32 h2
-    ) public {
-        vm.assume(h0 != bytes32(0) && h1 != bytes32(0) && h2 != bytes32(0));
-        uint32 count = uint32(bound(uint256(rawCount), 1, 30));
-
-        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(count);
-        for (uint256 i = 0; i < count; ++i) {
-            address entrant = address(uint160(0xC000 + i));
-            registry.mintTo(string.concat("fuzz", vm.toString(i)), entrant);
-            vm.prank(entrant);
-            ys.enterRaffle(id);
-        }
-
-        vm.warp(endTime);
-        uint64 t = ys.closeAndCommit(id);
-        vm.roll(t + 6);
-        _setBlockHashes(t, h0, h1, h2);
-
-        ys.draw(id);
-        YellowSlot.Raffle memory r = ys.getRaffle(id);
-
-        bytes32 expectedSeed = keccak256(abi.encode(h0, h1, h2, id, uint256(count), address(ys), block.chainid));
-        uint32 expectedIdx = uint32(uint256(expectedSeed) % count);
-        (address expectedWinner,) = ys.entrantAt(id, expectedIdx);
-
-        assertEq(r.seed, expectedSeed);
-        assertEq(r.winnerIndex, expectedIdx);
-        assertEq(r.winner, expectedWinner);
-        assertEq(expectedWinner.balance, 1 ether);
     }
 
     function test_SlotDropPaidBNBAndPaidUSDTFullFlow() public {
@@ -1470,10 +782,6 @@ contract YellowSlotTest is Test {
         assertEq(usdt.balanceOf(creator), creatorUsdtBefore + 10 ether);
     }
 
-    // -------------------------------------------------------------------------
-    // Creator Agent ID Gating
-    // -------------------------------------------------------------------------
-
     function test_CreatorNotAgentIdHolderRevertsCreateRaffleNativeAndERC20NoFundsTaken() public {
         uint64 endTime = uint64(block.timestamp + 1 hours);
         usdt.mint(nonHolder, 500 ether);
@@ -1486,20 +794,20 @@ contract YellowSlotTest is Test {
         // Native BNB raffle rejected before taking funds or mutating state
         vm.prank(nonHolder);
         vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
-        ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        ys.createRaffle{value: 1 ether}(
+            address(0), 1 ether, endTime, 10, TERMS_HASH
         );
 
         assertEq(nonHolder.balance, nonHolderBnbBefore);
         assertEq(address(ys).balance, contractBnbBefore);
         assertEq(ys.raffleCount(), 0);
 
-        // ERC-20 raffle rejected before pulling tokens or taking bounty
+        // ERC-20 raffle rejected before pulling tokens
         vm.startPrank(nonHolder);
         usdt.approve(address(ys), 100 ether);
         vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
-        ys.createRaffle{value: DEFAULT_BOUNTY}(
-            address(usdt), 100 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        ys.createRaffle(
+            address(usdt), 100 ether, endTime, 10, TERMS_HASH
         );
         vm.stopPrank();
 
@@ -1523,8 +831,8 @@ contract YellowSlotTest is Test {
         vm.startPrank(creator);
         revertToken.approve(address(ys), 100 ether);
         vm.expectRevert(RevertingTransferFromERC20.TransferFromBlocked.selector);
-        ys.createRaffle{value: DEFAULT_BOUNTY}(
-            address(revertToken), 100 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        ys.createRaffle(
+            address(revertToken), 100 ether, endTime, 10, TERMS_HASH
         );
         vm.stopPrank();
 
@@ -1534,8 +842,8 @@ contract YellowSlotTest is Test {
         vm.startPrank(nonHolder);
         revertToken.approve(address(ys), 100 ether);
         vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
-        ys.createRaffle{value: DEFAULT_BOUNTY}(
-            address(revertToken), 100 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        ys.createRaffle(
+            address(revertToken), 100 ether, endTime, 10, TERMS_HASH
         );
         vm.stopPrank();
 
@@ -1571,8 +879,8 @@ contract YellowSlotTest is Test {
         uint64 endTime = uint64(block.timestamp + 1 hours);
 
         vm.prank(creator);
-        uint256 raffleId = ys.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        uint256 raffleId = ys.createRaffle{value: 1 ether}(
+            address(0), 1 ether, endTime, 10, TERMS_HASH
         );
         assertEq(raffleId, 1);
         assertEq(ys.getRaffle(raffleId).creator, creator);
@@ -1591,8 +899,8 @@ contract YellowSlotTest is Test {
         // Holder creates ok
         cfgReg.setBalance(creator, 1);
         vm.startPrank(creator);
-        uint256 rId = customYs.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        uint256 rId = customYs.createRaffle{value: 1 ether}(
+            address(0), 1 ether, endTime, 10, TERMS_HASH
         );
         uint256 sId = customYs.createSlotDrop(address(0), 0, 5, endTime, TERMS_HASH);
         vm.stopPrank();
@@ -1606,8 +914,8 @@ contract YellowSlotTest is Test {
 
         vm.prank(creator);
         vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
-        customYs.createRaffle{value: 1 ether + DEFAULT_BOUNTY}(
-            address(0), 1 ether, endTime, 10, TERMS_HASH, DEFAULT_BOUNTY
+        customYs.createRaffle{value: 1 ether}(
+            address(0), 1 ether, endTime, 10, TERMS_HASH
         );
         assertEq(creator.balance, creatorBnbBefore);
         assertEq(address(customYs).balance, contractBnbBefore);
@@ -1617,5 +925,417 @@ contract YellowSlotTest is Test {
         vm.expectRevert(YellowSlot.CreatorNotAgentIdHolder.selector);
         customYs.createSlotDrop(address(0), 0, 5, endTime, TERMS_HASH);
         assertEq(customYs.slotDropCount(), 1);
+    }
+
+    function test_CreateRaffleValidationAndExactEscrow() public {
+        uint64 nowTime = uint64(vm.getBlockTimestamp());
+        uint64 latest = nowTime + ys.MAX_DURATION();
+        uint32 maxWinners = ys.MAX_WINNERS();
+        vm.startPrank(creator);
+        vm.expectRevert(YellowSlot.InvalidWinnerCount.selector);
+        ys.createRaffle{value: 100}(address(0), 100, latest, 0, TERMS_HASH);
+        vm.expectRevert(YellowSlot.InvalidWinnerCount.selector);
+        ys.createRaffle{value: 100}(address(0), 100, latest, maxWinners + 1, TERMS_HASH);
+        vm.expectRevert(YellowSlot.InvalidAmount.selector);
+        ys.createRaffle{value: 99}(address(0), 99, latest, maxWinners, TERMS_HASH);
+        vm.expectRevert(YellowSlot.InvalidEndTime.selector);
+        ys.createRaffle{value: 100}(address(0), 100, nowTime, maxWinners, TERMS_HASH);
+        vm.expectRevert(YellowSlot.InvalidEndTime.selector);
+        ys.createRaffle{value: 100}(address(0), 100, latest + 1, maxWinners, TERMS_HASH);
+        vm.expectRevert(YellowSlot.InvalidTermsHash.selector);
+        ys.createRaffle{value: 100}(address(0), 100, latest, maxWinners, bytes32(0));
+        vm.expectRevert(YellowSlot.InvalidMsgValue.selector);
+        ys.createRaffle{value: 99}(address(0), 100, latest, maxWinners, TERMS_HASH);
+        vm.expectRevert(YellowSlot.InvalidMsgValue.selector);
+        ys.createRaffle{value: 101}(address(0), 100, latest, maxWinners, TERMS_HASH);
+        vm.expectRevert(YellowSlot.InvalidMsgValue.selector);
+        ys.createRaffle{value: 1}(address(usdt), 100, latest, maxWinners, TERMS_HASH);
+        vm.expectRevert(YellowSlot.TokenNotAllowed.selector);
+        ys.createRaffle(address(feeToken), 100, latest, maxWinners, TERMS_HASH);
+
+        vm.expectEmit(true, true, false, true, address(ys));
+        emit YellowSlot.RaffleCreated(1, creator, address(0), 100, latest, maxWinners, TERMS_HASH);
+        uint256 nativeId = ys.createRaffle{value: 100}(address(0), 100, latest, maxWinners, TERMS_HASH);
+        usdt.approve(address(ys), 100);
+        uint256 tokenId = ys.createRaffle(address(usdt), 100, latest, maxWinners, TERMS_HASH);
+        vm.stopPrank();
+
+        assertEq(ys.getRaffle(nativeId).winnerCount, maxWinners);
+        assertEq(ys.getRaffle(tokenId).prizeToken, address(usdt));
+        assertEq(address(ys).balance, 100);
+        assertEq(usdt.balanceOf(address(ys)), 100);
+    }
+
+    function test_NativeRevealWindowIncludes250AndExpiresAt251() public {
+        ys = new YellowSlot(address(registry), operator, new address[](0), COMMIT_DELAY, address(0));
+        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(1);
+        (uint256 secondId,) = _createDefaultBnbRaffle(1);
+        _enter(id, alice);
+        _enter(secondId, bob);
+        uint64 target = _commitAtEnd(id, endTime);
+        vm.prank(creator);
+        assertEq(ys.closeAndCommit(secondId), target);
+
+        vm.roll(target + 250);
+        _setBlockHashes(target, keccak256("h0"), keccak256("h1"), keccak256("h2"));
+        vm.prank(creator);
+        ys.draw(id);
+        vm.roll(target + 251);
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.RevealWindowExpired.selector);
+        ys.draw(secondId);
+        vm.prank(creator);
+        assertTrue(ys.canCommit(secondId));
+    }
+
+    function test_OnlyCreatorDuringGraceAndAnyoneDrawsAtDeadline() public {
+        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(1);
+        _enter(id, alice);
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.RaffleNotClosable.selector);
+        ys.closeAndCommit(id);
+        vm.warp(endTime);
+
+        vm.prank(bob);
+        vm.expectRevert(YellowSlot.RaffleEnded.selector);
+        ys.enterRaffle(id);
+        assertFalse(ys.canCommit(id));
+        vm.expectRevert(YellowSlot.OnlyCreatorOrAfterGrace.selector);
+        ys.closeAndCommit(id);
+        vm.prank(creator);
+        assertTrue(ys.canCommit(id));
+        vm.prank(creator);
+        uint64 target = ys.closeAndCommit(id);
+        vm.prank(bob);
+        vm.expectRevert(YellowSlot.RaffleNotOpen.selector);
+        ys.enterRaffle(id);
+
+        vm.roll(target + 5);
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.DrawTooEarly.selector);
+        ys.draw(id);
+        _reveal(target, bytes32(uint256(1)));
+
+        uint256 deadline = uint256(endTime) + 7 days;
+        assertEq(ys.creatorDrawDeadline(id), deadline);
+        vm.warp(deadline - 1);
+        assertFalse(ys.publicDrawOpen(id));
+        assertFalse(ys.canDraw(id));
+        vm.expectRevert(YellowSlot.OnlyCreatorOrAfterGrace.selector);
+        ys.draw(id);
+        vm.prank(creator);
+        assertTrue(ys.canDraw(id));
+        vm.warp(deadline);
+        assertTrue(ys.publicDrawOpen(id));
+        assertTrue(ys.canDraw(id));
+
+        uint256 keeperBefore = keeper.balance;
+        vm.prank(keeper);
+        ys.draw(id);
+        assertEq(keeper.balance, keeperBefore);
+        assertEq(ys.credits(keeper, address(0)), 0);
+    }
+
+    function test_AnyoneCanCommitAndDrawAfterGraceWhilePaused() public {
+        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(1);
+        _enter(id, alice);
+        vm.prank(operator);
+        ys.setPaused(true);
+        vm.warp(uint256(endTime) + 7 days);
+        assertTrue(ys.canCommit(id));
+        uint64 target = ys.closeAndCommit(id);
+        _reveal(target, bytes32(uint256(1)));
+        ys.draw(id);
+        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Completed));
+    }
+
+    function test_RecommitKeepsEntrantsAndEscrowAndUsesNewTarget() public {
+        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(1);
+        _enter(id, alice);
+        vm.warp(endTime);
+        vm.expectRevert(YellowSlot.HasEntrants.selector);
+        ys.refundEmpty(id);
+        vm.prank(creator);
+        uint64 target = ys.closeAndCommit(id);
+        uint256 last = ys.revealDeadlineBlock(id);
+        vm.roll(last);
+        vm.prank(creator);
+        assertFalse(ys.canCommit(id));
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.RevealWindowStillOpen.selector);
+        ys.closeAndCommit(id);
+        vm.roll(last + 1);
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.RevealWindowExpired.selector);
+        ys.draw(id);
+        vm.expectRevert(YellowSlot.OnlyCreatorOrAfterGrace.selector);
+        ys.closeAndCommit(id);
+
+        (bool voided,) = address(ys).call(abi.encodeWithSignature("voidRaffle(uint256)", id));
+        assertFalse(voided);
+        vm.expectRevert(YellowSlot.RaffleNotOpen.selector);
+        ys.refundEmpty(id);
+
+        vm.prank(creator);
+        assertTrue(ys.canCommit(id));
+        vm.prank(creator);
+        uint64 second = ys.closeAndCommit(id);
+        assertGt(second, target);
+
+        vm.roll(uint256(ys.revealDeadlineBlock(id)) + 1);
+        vm.warp(uint256(endTime) + 7 days);
+        vm.prank(operator);
+        ys.setPaused(true);
+        uint64 expectedTarget = uint64(vm.getBlockNumber()) + COMMIT_DELAY;
+        vm.expectEmit(true, false, false, true, address(ys));
+        emit YellowSlot.DrawCommitted(id, expectedTarget, 1);
+        uint64 third = ys.closeAndCommit(id);
+        assertEq(third, expectedTarget);
+        assertGt(third, second);
+        assertEq(ys.entrantCount(id), 1);
+        assertEq(address(ys).balance, 1 ether);
+        assertEq(ys.credits(creator, address(0)), 0);
+        bytes32 h0 = bytes32(uint256(1));
+        _reveal(third, h0);
+        ys.draw(id);
+        assertEq(ys.getRaffle(id).seed, keccak256(abi.encode(
+            h0, keccak256("h1"), keccak256("h2"), id, uint256(1), address(ys), block.chainid, uint256(third)
+        )));
+        assertEq(address(ys).balance, 0);
+    }
+
+    function test_ProtocolCapAndMaxWinnerDraw() public {
+        RaffleCapHarness harness = new RaffleCapHarness(address(registry), operator, EIP2935_HISTORY);
+        ys = harness;
+        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(100);
+        uint32 cap = ys.MAX_ENTRANTS();
+        assertEq(cap, 10_000);
+        // Seed prior entrants directly to stay within Foundry's per-test gas budget.
+        harness.seedEntrantsToOneBelowCap(id);
+        assertEq(ys.entrantCount(id), cap - 1);
+        vm.prank(creator);
+        assertFalse(ys.canCommit(id));
+        _enter(id, alice);
+        vm.prank(bob);
+        vm.expectRevert(YellowSlot.RaffleFull.selector);
+        ys.enterRaffle(id);
+        assertLt(vm.getBlockTimestamp(), endTime);
+        vm.prank(creator);
+        assertTrue(ys.canCommit(id));
+        vm.expectRevert(YellowSlot.OnlyCreatorOrAfterGrace.selector);
+        ys.closeAndCommit(id);
+        vm.prank(creator);
+        uint64 target = ys.closeAndCommit(id);
+        _reveal(target, bytes32(uint256(1)));
+        vm.prank(creator);
+        ys.draw{gas: 15_000_000}(id);
+        _assertWinners(id, 100, 0.01 ether);
+        assertEq(ys.entrantCount(id), cap);
+    }
+
+    function test_ExactTenOfTen() public {
+        _checkTokenSplit(10, 0);
+    }
+
+    function test_SevenOfTenReturnsUnusedSlots() public {
+        _checkTokenSplit(7, 30 ether);
+    }
+
+    function _checkTokenSplit(uint32 count, uint256 remainder) internal {
+        uint64 endTime = uint64(block.timestamp + 1 hours);
+        vm.startPrank(creator);
+        usdt.approve(address(ys), 100 ether);
+        uint256 id = ys.createRaffle(address(usdt), 100 ether, endTime, 10, TERMS_HASH);
+        vm.stopPrank();
+        for (uint256 i; i < count; ++i) {
+            address entrant = address(uint160(0xB000 + i));
+            registry.register(entrant, "");
+            _enter(id, entrant);
+        }
+
+        uint256 before = usdt.balanceOf(creator);
+        uint64 target = _commitAtEnd(id, endTime);
+        _reveal(target, bytes32(uint256(1)));
+        vm.prank(creator);
+        ys.draw(id);
+
+        _assertWinners(id, count, 10 ether);
+        for (uint256 i; i < count; ++i) assertEq(usdt.balanceOf(address(uint160(0xB000 + i))), 10 ether);
+        assertEq(usdt.balanceOf(creator) - before, remainder);
+        assertEq(usdt.balanceOf(address(ys)), 0);
+        assertEq(address(ys).balance, 0);
+    }
+
+    function test_ThreeWayDustAndPayoutEvents() public {
+        uint64 endTime = uint64(block.timestamp + 1 hours);
+        vm.prank(creator);
+        uint256 id = ys.createRaffle{value: 100}(address(0), 100, endTime, 3, TERMS_HASH);
+        _enter(id, alice);
+        _enter(id, bob);
+        _enter(id, charlie);
+        uint256 before = creator.balance;
+        uint64 target = _commitAtEnd(id, endTime);
+        _reveal(target, bytes32(uint256(1)));
+        bytes32 seed = keccak256(abi.encode(
+            bytes32(uint256(1)), keccak256("h1"), keccak256("h2"), id, uint256(3), address(ys), block.chainid, uint256(target)
+        ));
+        (address first, bytes32 label) = ys.entrantAt(id, uint256(keccak256(abi.encode(seed, uint32(0)))) % 3);
+        vm.expectEmit(true, true, true, true, address(ys));
+        emit YellowSlot.RaffleWon(id, first, label, address(0), 33, creator);
+        vm.expectEmit(true, true, true, true, address(ys));
+        emit YellowSlot.RemainderReturned(id, creator, address(0), 1);
+        vm.expectEmit(true, true, false, true, address(ys));
+        emit YellowSlot.RaffleDrawn(id, seed, 3, 3, 33, 1, creator);
+        vm.prank(creator);
+        ys.draw(id);
+
+        _assertWinners(id, 3, 33);
+        assertEq(alice.balance, 10 ether + 33);
+        assertEq(bob.balance, 10 ether + 33);
+        assertEq(charlie.balance, 10 ether + 33);
+        assertEq(creator.balance - before, 1);
+        assertEq(address(ys).balance, 0);
+    }
+
+    function testFuzz_UniqueWinnersMatchReferenceSampler(bytes32 entropy, uint8 entrantSeed, uint8 winnerSeed) public {
+        uint32 count = uint32(bound(entrantSeed, 1, 32));
+        uint32 configured = uint32(bound(winnerSeed, 1, 100));
+        uint32 actual = count < configured ? count : configured;
+        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(configured);
+        uint32[] memory pool = new uint32[](count);
+        for (uint32 i; i < count; ++i) {
+            address entrant = address(uint160(0xB000 + i));
+            registry.register(entrant, "");
+            _enter(id, entrant);
+            pool[i] = i;
+        }
+        uint64 target = _commitAtEnd(id, endTime);
+        _reveal(target, entropy == 0 ? bytes32(uint256(1)) : entropy);
+        vm.prank(creator);
+        ys.draw(id);
+        _assertWinners(id, actual, 1 ether / configured);
+        bytes32 seed = ys.getRaffle(id).seed;
+        (,, uint32[] memory indexes,) = ys.getWinners(id);
+        for (uint32 i; i < actual; ++i) {
+            uint256 pick = uint256(keccak256(abi.encode(seed, i))) % (count - i);
+            assertEq(indexes[i], pool[pick]);
+            pool[pick] = pool[count - i - 1];
+        }
+    }
+
+    function test_RefundEmptyNativeAndDelistedTokenWhilePaused() public {
+        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(1);
+        vm.startPrank(creator);
+        usdt.approve(address(ys), 123);
+        uint256 tokenId = ys.createRaffle(address(usdt), 123, endTime, 3, TERMS_HASH);
+        vm.stopPrank();
+        vm.expectRevert(YellowSlot.RaffleNotEnded.selector);
+        ys.refundEmpty(id);
+        vm.warp(endTime);
+        vm.prank(creator);
+        vm.expectRevert(YellowSlot.NoEntrants.selector);
+        ys.closeAndCommit(id);
+        vm.startPrank(operator);
+        ys.setTokenAllowed(address(usdt), false);
+        ys.setPaused(true);
+        vm.stopPrank();
+
+        assertTrue(ys.canRefundEmpty(id));
+        assertTrue(ys.canRefundEmpty(tokenId));
+        uint256 nativeBefore = creator.balance;
+        uint256 tokenBefore = usdt.balanceOf(creator);
+        vm.expectEmit(true, true, true, true, address(ys));
+        emit YellowSlot.RaffleRefunded(id, creator, address(0), 1 ether, address(this));
+        ys.refundEmpty(id);
+        ys.refundEmpty(tokenId);
+        assertEq(creator.balance - nativeBefore, 1 ether);
+        assertEq(usdt.balanceOf(creator) - tokenBefore, 123);
+        assertEq(address(ys).balance, 0);
+        assertEq(usdt.balanceOf(address(ys)), 0);
+        assertFalse(ys.canRefundEmpty(id));
+        vm.expectRevert(YellowSlot.RaffleNotOpen.selector);
+        ys.refundEmpty(id);
+    }
+
+    function test_GasBurningWinnerAndCreatorReceiveCredits() public {
+        GasBurnerReceiver winner = new GasBurnerReceiver();
+        GasBurnerReceiver burnerCreator = new GasBurnerReceiver();
+        registry.register(address(winner), "");
+        registry.register(address(burnerCreator), "");
+        uint64 endTime = uint64(block.timestamp + 1 hours);
+        uint256 id = burnerCreator.createRaffle{value: 100}(ys, address(0), 100, endTime, 3, TERMS_HASH);
+        uint256 emptyId = burnerCreator.createRaffle{value: 100}(ys, address(0), 100, endTime, 3, TERMS_HASH);
+        winner.enterRaffle(ys, id);
+        vm.warp(endTime);
+        vm.prank(address(burnerCreator));
+        uint64 target = ys.closeAndCommit(id);
+        _reveal(target, bytes32(uint256(1)));
+
+        vm.prank(address(burnerCreator));
+        vm.expectRevert(YellowSlot.InsufficientGas.selector);
+        ys.draw{gas: 120_000}(id);
+        assertEq(uint8(ys.getRaffle(id).state), uint8(YellowSlot.RaffleState.Committed));
+        _assertWinners(id, 0, 0);
+        assertEq(address(ys).balance, 200);
+
+        vm.expectEmit(true, true, true, true, address(ys));
+        emit YellowSlot.PrizeCredited(id, address(winner), address(0), 33);
+        vm.expectEmit(true, true, true, true, address(ys));
+        emit YellowSlot.ReturnCredited(id, address(burnerCreator), address(0), 67);
+        vm.prank(address(burnerCreator));
+        ys.draw(id);
+        assertEq(ys.credits(address(winner), address(0)), 33);
+        assertEq(ys.credits(address(burnerCreator), address(0)), 67);
+        ys.refundEmpty(emptyId);
+        assertEq(ys.credits(address(burnerCreator), address(0)), 167);
+        assertEq(address(ys).balance, 200);
+    }
+
+    function test_SettlementReentrancyBlocked() public {
+        SettlementReentrancyAttacker attacker = new SettlementReentrancyAttacker(ys);
+        registry.register(address(attacker), "");
+        (uint256 id, uint64 endTime) = _createDefaultBnbRaffle(1);
+        (uint256 emptyId,) = _createDefaultBnbRaffle(1);
+        attacker.enterRaffle(id);
+        attacker.configure(emptyId, 2);
+        uint64 target = _commitAtEnd(id, endTime);
+        _reveal(target, bytes32(uint256(1)));
+        vm.prank(creator);
+        ys.draw(id);
+        assertFalse(attacker.reenterSucceeded());
+        assertEq(address(attacker).balance, 1 ether);
+        assertTrue(ys.canRefundEmpty(emptyId));
+        assertEq(address(ys).balance, 1 ether);
+    }
+
+    function _enter(uint256 id, address agent) internal {
+        vm.prank(agent);
+        ys.enterRaffle(id);
+    }
+
+    function _commitAtEnd(uint256 id, uint64 endTime) internal returns (uint64) {
+        vm.warp(endTime);
+        vm.prank(creator);
+        return ys.closeAndCommit(id);
+    }
+
+    function _reveal(uint64 target, bytes32 h0) internal {
+        vm.roll(target + 6);
+        _setBlockHashes(target, h0, keccak256("h1"), keccak256("h2"));
+    }
+
+    function _assertWinners(uint256 id, uint32 count, uint256 expectedShare) internal view {
+        (address[] memory agents, bytes32[] memory labels, uint32[] memory indexes, uint256 share) = ys.getWinners(id);
+        assertEq(ys.getRaffle(id).drawnWinnerCount, count);
+        assertEq(agents.length, count);
+        assertEq(labels.length, count);
+        assertEq(indexes.length, count);
+        assertEq(share, expectedShare);
+        for (uint256 i; i < count; ++i) {
+            (address agent, bytes32 label) = ys.entrantAt(id, indexes[i]);
+            assertEq(agent, agents[i]);
+            assertEq(label, labels[i]);
+            for (uint256 j; j < i; ++j) assertNotEq(labels[i], labels[j]);
+        }
     }
 }

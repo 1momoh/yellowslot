@@ -7,6 +7,7 @@ import { ACTIVE_CHAIN } from "@/lib/config";
 const NAV_ITEMS = [
   { href: "/drops", label: "Drops" },
   { href: "/create", label: "Create" },
+  { href: "/about", label: "How it works" },
 ];
 
 export function SiteHeader() {

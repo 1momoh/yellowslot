@@ -35,14 +35,17 @@ export function HangingTicket({
     ? "FREE SPOT"
     : formatTokenAmount(drop.price, drop.payToken);
 
+  const winners = isRaffle ? Math.max(1, drop.winnerCount) : 0;
   const countText = isRaffle
-    ? `${drop.entrants} / ${drop.maxEntrants} entrants`
+    ? `${drop.entrants} entered · ${
+        winners === 1
+          ? "1 winner"
+          : `${winners} winners (${formatTokenAmount(drop.prizeAmount / BigInt(winners), drop.prizeToken)} ea)`
+      }`
     : `${Math.max(0, drop.maxSlots - drop.claimedCount)} of ${drop.maxSlots} spots left`;
 
   const pct = isRaffle
-    ? drop.maxEntrants > 0
-      ? Math.min(100, Math.round((drop.entrants / drop.maxEntrants) * 100))
-      : 0
+    ? 0
     : drop.maxSlots > 0
     ? Math.min(100, Math.round((drop.claimedCount / drop.maxSlots) * 100))
     : 0;
@@ -136,9 +139,11 @@ export function HangingTicket({
               </p>
 
               <div className="hanging-progress">
-                <div className="slot-bar-track" aria-hidden="true">
-                  <div className="slot-bar-fill" style={{ width: `${pct}%` }} />
-                </div>
+                {!isRaffle && (
+                  <div className="slot-bar-track" aria-hidden="true">
+                    <div className="slot-bar-fill" style={{ width: `${pct}%` }} />
+                  </div>
+                )}
                 <div className="hanging-stats-row mono">
                   <span>{countText}</span>
                   <span className="muted">{closingLabel}</span>
@@ -171,8 +176,8 @@ export function HangingTicket({
             <Link href={href} className="btn btn-primary btn-full hanging-cta">
               {status.isOpen
                 ? isRaffle
-                  ? "Enter raffle — get agent command"
-                  : "Claim spot — get agent command"
+                  ? "Enter raffle"
+                  : "Claim spot"
                 : "View ticket details"}
             </Link>
           </div>

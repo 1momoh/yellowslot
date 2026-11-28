@@ -51,7 +51,6 @@ const ACTION_PRIORITY = {
   draw: 0,
   refundEmpty: 1,
   closeAndCommit: 2,
-  voidRaffle: 3,
 };
 
 const KEEPER_ABI = [
@@ -81,16 +80,13 @@ const KEEPER_ABI = [
           { name: "creator", type: "address" },
           { name: "prizeToken", type: "address" },
           { name: "prizeAmount", type: "uint256" },
-          { name: "drawBounty", type: "uint256" },
           { name: "endTime", type: "uint64" },
           { name: "targetBlock", type: "uint64" },
-          { name: "maxEntrants", type: "uint32" },
-          { name: "winnerIndex", type: "uint32" },
+          { name: "winnerCount", type: "uint32" },
+          { name: "drawnWinnerCount", type: "uint32" },
           { name: "state", type: "uint8" },
           { name: "termsHash", type: "bytes32" },
           { name: "seed", type: "bytes32" },
-          { name: "winner", type: "address" },
-          { name: "winnerLabelhash", type: "bytes32" },
         ],
       },
     ],
@@ -105,6 +101,13 @@ const KEEPER_ABI = [
   },
   {
     type: "function",
+    name: "publicDrawOpen",
+    inputs: [{ name: "id", type: "uint256" }],
+    outputs: [{ name: "", type: "bool" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
     name: "canCommit",
     inputs: [{ name: "id", type: "uint256" }],
     outputs: [{ name: "", type: "bool" }],
@@ -113,13 +116,6 @@ const KEEPER_ABI = [
   {
     type: "function",
     name: "canDraw",
-    inputs: [{ name: "id", type: "uint256" }],
-    outputs: [{ name: "", type: "bool" }],
-    stateMutability: "view",
-  },
-  {
-    type: "function",
-    name: "canVoid",
     inputs: [{ name: "id", type: "uint256" }],
     outputs: [{ name: "", type: "bool" }],
     stateMutability: "view",
@@ -141,13 +137,6 @@ const KEEPER_ABI = [
   {
     type: "function",
     name: "draw",
-    inputs: [{ name: "id", type: "uint256" }],
-    outputs: [],
-    stateMutability: "nonpayable",
-  },
-  {
-    type: "function",
-    name: "voidRaffle",
     inputs: [{ name: "id", type: "uint256" }],
     outputs: [],
     stateMutability: "nonpayable",
@@ -580,8 +569,8 @@ function saveState(stateFile, state) {
 }
 
 function isTerminalState(stateCode) {
-  // Completed (3), Voided (4), Refunded (5)
-  return stateCode === 3 || stateCode === 4 || stateCode === 5;
+  // Completed (3), Refunded (4)
+  return stateCode === 3 || stateCode === 4;
 }
 
 function markTerminal(state, idNum) {
@@ -1542,10 +1531,10 @@ async function readRaffleBatch(publicClient, contract, ids, blockNumber) {
     contracts.push(
       { address: contract, abi: KEEPER_ABI, functionName: "getRaffle", args: [id] },
       { address: contract, abi: KEEPER_ABI, functionName: "revealDeadlineBlock", args: [id] },
+      { address: contract, abi: KEEPER_ABI, functionName: "publicDrawOpen", args: [id] },
       { address: contract, abi: KEEPER_ABI, functionName: "canDraw", args: [id] },
       { address: contract, abi: KEEPER_ABI, functionName: "canRefundEmpty", args: [id] },
-      { address: contract, abi: KEEPER_ABI, functionName: "canCommit", args: [id] },
-      { address: contract, abi: KEEPER_ABI, functionName: "canVoid", args: [id] }
+      { address: contract, abi: KEEPER_ABI, functionName: "canCommit", args: [id] }
     );
   }
 
@@ -1562,10 +1551,10 @@ async function readRaffleBatch(publicClient, contract, ids, blockNumber) {
         id: ids[i],
         raffle: res[base],
         deadlineBlock: BigInt(res[base + 1]),
-        canDraw: Boolean(res[base + 2]),
-        canRefundEmpty: Boolean(res[base + 3]),
-        canCommit: Boolean(res[base + 4]),
-        canVoid: Boolean(res[base + 5]),
+        publicDrawOpen: Boolean(res[base + 2]),
+        canDraw: Boolean(res[base + 3]),
+        canRefundEmpty: Boolean(res[base + 4]),
+        canCommit: Boolean(res[base + 5]),
       });
     }
     return out;
@@ -1573,23 +1562,23 @@ async function readRaffleBatch(publicClient, contract, ids, blockNumber) {
     // Sequential pinned fallback when multicall is unavailable
     const out = [];
     for (const id of ids) {
-      const [raffle, deadlineBlock, canDraw, canRefundEmpty, canCommit, canVoid] =
+      const [raffle, deadlineBlock, publicDrawOpen, canDraw, canRefundEmpty, canCommit] =
         await Promise.all([
           publicClient.readContract({ address: contract, abi: KEEPER_ABI, functionName: "getRaffle", args: [id], blockNumber }),
           publicClient.readContract({ address: contract, abi: KEEPER_ABI, functionName: "revealDeadlineBlock", args: [id], blockNumber }),
+          publicClient.readContract({ address: contract, abi: KEEPER_ABI, functionName: "publicDrawOpen", args: [id], blockNumber }),
           publicClient.readContract({ address: contract, abi: KEEPER_ABI, functionName: "canDraw", args: [id], blockNumber }),
           publicClient.readContract({ address: contract, abi: KEEPER_ABI, functionName: "canRefundEmpty", args: [id], blockNumber }),
           publicClient.readContract({ address: contract, abi: KEEPER_ABI, functionName: "canCommit", args: [id], blockNumber }),
-          publicClient.readContract({ address: contract, abi: KEEPER_ABI, functionName: "canVoid", args: [id], blockNumber }),
         ]);
       out.push({
         id,
         raffle,
         deadlineBlock: BigInt(deadlineBlock),
+        publicDrawOpen: Boolean(publicDrawOpen),
         canDraw: Boolean(canDraw),
         canRefundEmpty: Boolean(canRefundEmpty),
         canCommit: Boolean(canCommit),
-        canVoid: Boolean(canVoid),
       });
     }
     return out;
@@ -2003,15 +1992,16 @@ async function runOnce(publicClient, rpcClients, walletClient, cfg) {
       continue;
     }
 
-    const action = snap.canDraw
-      ? "draw"
-      : snap.canRefundEmpty
-      ? "refundEmpty"
-      : snap.canCommit
-      ? "closeAndCommit"
-      : snap.canVoid
-      ? "voidRaffle"
-      : null;
+    // Public fallback keeper: during the creator's 7-day grace period, only refundEmpty is acted on.
+    // Once publicDrawOpen(id) is true (endTime + 7 days), the keeper runs draw or closeAndCommit (including recommit).
+    const action =
+      snap.publicDrawOpen && snap.canDraw
+        ? "draw"
+        : snap.canRefundEmpty
+        ? "refundEmpty"
+        : snap.publicDrawOpen && snap.canCommit
+        ? "closeAndCommit"
+        : null;
 
     if (action) {
       plannedActions.push({ snap, action, priority: ACTION_PRIORITY[action] });
@@ -2021,7 +2011,7 @@ async function runOnce(publicClient, rpcClients, walletClient, cfg) {
     saveState(stateFile, state);
   }
 
-  // Global draw priority across all raffles: all draws first (soonest deadline first), then refunds, commits, voids
+  // Global draw priority across all raffles: all draws first (soonest deadline first), then refunds, then commits
   plannedActions.sort((a, b) => {
     if (a.priority !== b.priority) return a.priority - b.priority;
     if (a.action === "draw" && a.snap.deadlineBlock !== b.snap.deadlineBlock) {
@@ -2086,7 +2076,7 @@ async function runOnce(publicClient, rpcClients, walletClient, cfg) {
         hadFailure = true;
         continue;
       }
-      if (!cfg.dryRun && (action === "draw" || action === "refundEmpty" || action === "voidRaffle")) {
+      if (!cfg.dryRun && (action === "draw" || action === "refundEmpty")) {
         markTerminal(state, Number(snap.id));
         saveState(stateFile, state);
       }

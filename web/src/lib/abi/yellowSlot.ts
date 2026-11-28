@@ -1,3 +1,4 @@
+// Auto-generated from contracts/out/YellowSlot.sol/YellowSlot.json — do not edit by hand.
 export const YELLOW_SLOT_ABI = [
   {
     "type": "constructor",
@@ -45,6 +46,19 @@ export const YELLOW_SLOT_ABI = [
   },
   {
     "type": "function",
+    "name": "CREATOR_DRAW_GRACE",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "DRAW_FINALITY_GUARD_BLOCKS",
     "inputs": [],
     "outputs": [
@@ -78,19 +92,6 @@ export const YELLOW_SLOT_ABI = [
         "name": "",
         "type": "uint64",
         "internalType": "uint64"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "MAX_DRAW_BOUNTY",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -136,6 +137,19 @@ export const YELLOW_SLOT_ABI = [
   },
   {
     "type": "function",
+    "name": "MAX_WINNERS",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "MIN_COMMIT_DELAY_BLOCKS",
     "inputs": [],
     "outputs": [
@@ -143,19 +157,6 @@ export const YELLOW_SLOT_ABI = [
         "name": "",
         "type": "uint64",
         "internalType": "uint64"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "MIN_DRAW_BOUNTY",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -326,25 +327,6 @@ export const YELLOW_SLOT_ABI = [
   },
   {
     "type": "function",
-    "name": "canVoid",
-    "inputs": [
-      {
-        "name": "id",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "",
-        "type": "bool",
-        "internalType": "bool"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "claimSlot",
     "inputs": [
       {
@@ -456,7 +438,7 @@ export const YELLOW_SLOT_ABI = [
         "internalType": "uint64"
       },
       {
-        "name": "maxEntrants",
+        "name": "winnerCount",
         "type": "uint32",
         "internalType": "uint32"
       },
@@ -464,11 +446,6 @@ export const YELLOW_SLOT_ABI = [
         "name": "termsHash",
         "type": "bytes32",
         "internalType": "bytes32"
-      },
-      {
-        "name": "drawBounty",
-        "type": "uint256",
-        "internalType": "uint256"
       }
     ],
     "outputs": [
@@ -518,6 +495,25 @@ export const YELLOW_SLOT_ABI = [
       }
     ],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "creatorDrawDeadline",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -649,11 +645,6 @@ export const YELLOW_SLOT_ABI = [
             "internalType": "uint256"
           },
           {
-            "name": "drawBounty",
-            "type": "uint256",
-            "internalType": "uint256"
-          },
-          {
             "name": "endTime",
             "type": "uint64",
             "internalType": "uint64"
@@ -664,12 +655,12 @@ export const YELLOW_SLOT_ABI = [
             "internalType": "uint64"
           },
           {
-            "name": "maxEntrants",
+            "name": "winnerCount",
             "type": "uint32",
             "internalType": "uint32"
           },
           {
-            "name": "winnerIndex",
+            "name": "drawnWinnerCount",
             "type": "uint32",
             "internalType": "uint32"
           },
@@ -685,16 +676,6 @@ export const YELLOW_SLOT_ABI = [
           },
           {
             "name": "seed",
-            "type": "bytes32",
-            "internalType": "bytes32"
-          },
-          {
-            "name": "winner",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "winnerLabelhash",
             "type": "bytes32",
             "internalType": "bytes32"
           }
@@ -760,6 +741,40 @@ export const YELLOW_SLOT_ABI = [
             "internalType": "bytes32"
           }
         ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getWinners",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "agents",
+        "type": "address[]",
+        "internalType": "address[]"
+      },
+      {
+        "name": "labelhashes",
+        "type": "bytes32[]",
+        "internalType": "bytes32[]"
+      },
+      {
+        "name": "indexes",
+        "type": "uint32[]",
+        "internalType": "uint32[]"
+      },
+      {
+        "name": "share",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -892,6 +907,25 @@ export const YELLOW_SLOT_ABI = [
   },
   {
     "type": "function",
+    "name": "publicDrawOpen",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "raffleCount",
     "inputs": [],
     "outputs": [
@@ -1007,19 +1041,6 @@ export const YELLOW_SLOT_ABI = [
   },
   {
     "type": "function",
-    "name": "voidRaffle",
-    "inputs": [
-      {
-        "name": "id",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
     "name": "withdraw",
     "inputs": [
       {
@@ -1060,31 +1081,6 @@ export const YELLOW_SLOT_ABI = [
       }
     ],
     "stateMutability": "nonpayable"
-  },
-  {
-    "type": "event",
-    "name": "BountyCredited",
-    "inputs": [
-      {
-        "name": "id",
-        "type": "uint256",
-        "indexed": true,
-        "internalType": "uint256"
-      },
-      {
-        "name": "recipient",
-        "type": "address",
-        "indexed": true,
-        "internalType": "address"
-      },
-      {
-        "name": "amount",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      }
-    ],
-    "anonymous": false
   },
   {
     "type": "event",
@@ -1184,19 +1180,13 @@ export const YELLOW_SLOT_ABI = [
         "internalType": "uint256"
       },
       {
-        "name": "drawBounty",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
         "name": "endTime",
         "type": "uint64",
         "indexed": false,
         "internalType": "uint64"
       },
       {
-        "name": "maxEntrants",
+        "name": "winnerCount",
         "type": "uint32",
         "indexed": false,
         "internalType": "uint32"
@@ -1227,19 +1217,31 @@ export const YELLOW_SLOT_ABI = [
         "internalType": "bytes32"
       },
       {
-        "name": "winnerIndex",
+        "name": "configuredWinnerCount",
         "type": "uint32",
         "indexed": false,
         "internalType": "uint32"
       },
       {
-        "name": "winner",
-        "type": "address",
-        "indexed": true,
-        "internalType": "address"
+        "name": "actualWinnerCount",
+        "type": "uint32",
+        "indexed": false,
+        "internalType": "uint32"
       },
       {
-        "name": "bountyPaidTo",
+        "name": "share",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "remainder",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "drawnBy",
         "type": "address",
         "indexed": true,
         "internalType": "address"
@@ -1301,55 +1303,6 @@ export const YELLOW_SLOT_ABI = [
         "internalType": "uint256"
       },
       {
-        "name": "drawBounty",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
-        "name": "by",
-        "type": "address",
-        "indexed": true,
-        "internalType": "address"
-      }
-    ],
-    "anonymous": false
-  },
-  {
-    "type": "event",
-    "name": "RaffleVoided",
-    "inputs": [
-      {
-        "name": "id",
-        "type": "uint256",
-        "indexed": true,
-        "internalType": "uint256"
-      },
-      {
-        "name": "creator",
-        "type": "address",
-        "indexed": true,
-        "internalType": "address"
-      },
-      {
-        "name": "prizeToken",
-        "type": "address",
-        "indexed": false,
-        "internalType": "address"
-      },
-      {
-        "name": "prizeAmount",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
-        "name": "drawBounty",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
         "name": "by",
         "type": "address",
         "indexed": true,
@@ -1397,6 +1350,37 @@ export const YELLOW_SLOT_ABI = [
         "type": "address",
         "indexed": false,
         "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "RemainderReturned",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "creator",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "token",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "amount",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
       }
     ],
     "anonymous": false
@@ -1644,16 +1628,6 @@ export const YELLOW_SLOT_ABI = [
   },
   {
     "type": "error",
-    "name": "DrawBountyTooHigh",
-    "inputs": []
-  },
-  {
-    "type": "error",
-    "name": "DrawBountyTooLow",
-    "inputs": []
-  },
-  {
-    "type": "error",
     "name": "DrawTooEarly",
     "inputs": []
   },
@@ -1689,11 +1663,6 @@ export const YELLOW_SLOT_ABI = [
   },
   {
     "type": "error",
-    "name": "InvalidMaxEntrants",
-    "inputs": []
-  },
-  {
-    "type": "error",
     "name": "InvalidMaxSlots",
     "inputs": []
   },
@@ -1719,6 +1688,11 @@ export const YELLOW_SLOT_ABI = [
   },
   {
     "type": "error",
+    "name": "InvalidWinnerCount",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "NativeTransferFailed",
     "inputs": []
   },
@@ -1740,6 +1714,11 @@ export const YELLOW_SLOT_ABI = [
   {
     "type": "error",
     "name": "OnlyCreator",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "OnlyCreatorOrAfterGrace",
     "inputs": []
   },
   {
@@ -1789,17 +1768,17 @@ export const YELLOW_SLOT_ABI = [
   },
   {
     "type": "error",
-    "name": "RaffleNotVoidable",
-    "inputs": []
-  },
-  {
-    "type": "error",
     "name": "ReentrancyGuardReentrantCall",
     "inputs": []
   },
   {
     "type": "error",
     "name": "RevealWindowExpired",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "RevealWindowStillOpen",
     "inputs": []
   },
   {

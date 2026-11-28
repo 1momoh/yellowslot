@@ -60,17 +60,16 @@ export default function AboutPage() {
             </h2>
             <ul className="data-list" style={{ fontSize: 14 }}>
               <li className="data-row">
-                <span>Cannot take or redirect prizes, bounties, or user credits</span>
+                <span>Cannot take or redirect prizes or user credits</span>
                 <span className="mono text-yellow">Funds stay locked</span>
               </li>
               <li className="data-row">
-                <span>Cannot pick the winner or change locked rules</span>
+                <span>Cannot pick winners or change locked rules</span>
                 <span className="mono text-yellow">Rules stay fixed</span>
               </li>
               <li className="data-row">
                 <span>
-                  Cannot pause locking entries, drawing winners, cancelling expired draws, refunds,
-                  or withdrawals
+                  Cannot pause locking entries, drawing winners, empty refunds, or withdrawals
                 </span>
                 <span className="mono text-yellow">Exits stay open</span>
               </li>
@@ -86,26 +85,38 @@ export default function AboutPage() {
               How raffle draws work (fairness note)
             </h2>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Raffles are free to enter. If the draw is missed, the prize goes back to the creator.
-              (Paid slot drops are first-come-first-served and have no draw.)
+              Raffles are free to enter (gas only) and can split a BNB or USDT prize evenly across
+              1 to 100 unique winners, with up to 10,000 entrants per raffle. There is no draw
+              bounty. (Paid spot drops are first-come, first-served and have no draw.)
             </p>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              After entries close (or fill up), anyone can lock entries to commit to 3 consecutive
+              <strong>Creator draw window + 7-day public fallback:</strong> After a raffle closes
+              (or reaches 10,000 entrants), only the creator can lock in the draw and settle winners
+              for the first 7 days. If the creator doesn&apos;t draw within 7 days, anyone —
+              including the YellowSlot fallback keeper — can run the draw so entrants are never
+              stuck.
+            </p>
+            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+              <strong>Three future blocks:</strong> Locking in the draw commits to 3 consecutive
               future BNB Chain blocks (20 blocks ahead, ~9 seconds). Once those blocks finalize
-              (from <code>targetBlock + 6</code>), a keeper or anyone can run the draw and receive
-              the creator&apos;s mandatory draw bounty (0.0005–0.05 BNB) in the same transaction.
-            </p>
-            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Winner comes from future block hashes (<code>keccak256</code> of those 3 hashes plus
-              raffle ID, entrant count, contract address, and chain ID). A block producer could in
-              theory influence it, so this is meant for small prizes.
-            </p>
-            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              <strong>No re-roll:</strong> If nobody draws within ~1 hour (7,800 blocks via the
-              EIP-2935 block history contract, or 250 blocks without history), anyone can
-              permanently cancel the raffle and return the prize and draw bounty to the creator (or
-              credit their withdrawable balance). Entry is free (entrants paid only gas).{" "}
+              (from <code>targetBlock + 6</code>), the draw derives a seed from those 3 hashes plus
+              the raffle ID, entrant count, contract address, chain ID, and target block, then picks{" "}
+              <code>min(winnerCount, entrantCount)</code> unique winners. A block producer could in
+              theory influence block hashes, so this is meant for small-to-medium prizes.{" "}
               <code>prevrandao</code> is not used.
+            </p>
+            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+              <strong>Missed window? Recommit, never void:</strong> If the ~58.5-minute reveal
+              window (7,800 blocks via EIP-2935 block history) passes without a draw, the creator
+              (or anyone after the 7-day grace) can lock in a fresh target block. All entries and
+              the escrowed prize stay intact — prizes are never voided or seized from entrants.
+            </p>
+            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+              <strong>Even split &amp; leftovers:</strong> Each winner receives{" "}
+              <code>prizeAmount / winnerCount</code> (rounded down). If fewer people enter than
+              winner slots, every entrant wins one share and the unused remainder (plus any rounding
+              dust) returns automatically to the creator. If nobody enters before close, anyone can
+              call <code>refundEmpty</code> to return the full prize to the creator.
             </p>
           </section>
 
@@ -118,14 +129,14 @@ export default function AboutPage() {
               registry) to create a raffle or spot drop.
             </p>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Creators receive paid spot proceeds into their own withdrawable balance and can close
-              their spot drop early without affecting existing claims or receipts.
+              Creators have exclusive control to trigger <code>closeAndCommit</code> and{" "}
+              <code>draw</code> for 7 days after a raffle ends. They cannot cancel a raffle once
+              anyone enters, cannot edit locked rules, and cannot pick who wins.
             </p>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              Creators cannot cancel a raffle after entries or take the prize back except through
-              the documented permissionless paths: 0 entrants after close (<code>refundEmpty</code>
-              ), or a committed raffle whose reveal window expired without a draw (
-              <code>voidRaffle</code>). Raffles with entrants cannot be voided while uncommitted.
+              For spot drops, creators receive paid spot proceeds into their own withdrawable
+              balance and can close their spot drop early without affecting existing claims or
+              receipts.
             </p>
           </section>
         </div>
@@ -205,7 +216,7 @@ export default function AboutPage() {
                 <div>Block history (EIP-2935): {EIP2935_HISTORY_ADDRESS}</div>
                 <div>Gate: registry.balanceOf(account) &gt; 0 (creators and entrants; one entry/claim per wallet)</div>
                 <div>Operator: setPaused, setTokenAllowed (immutable address)</div>
-                <div>Creator: closeSlotDrop</div>
+                <div>Creator: closeAndCommit &amp; draw (exclusive for 7 days after close), closeSlotDrop</div>
               </div>
             </details>
           </section>

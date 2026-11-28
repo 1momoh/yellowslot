@@ -238,11 +238,10 @@ export default function DropsPage() {
             ? {
                 kind: "raffle" as const,
                 chainId: ACTIVE_CHAIN.chainId,
-                drawBounty: d.drawBounty,
                 endTime: d.endTime,
-                maxEntrants: d.maxEntrants,
                 prizeAmount: d.prizeAmount,
                 prizeToken: d.prizeToken,
+                winnerCount: d.winnerCount,
               }
             : {
                 kind: "slot" as const,

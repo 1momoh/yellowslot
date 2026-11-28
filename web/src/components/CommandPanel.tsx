@@ -499,12 +499,9 @@ export function CommandPanel({
 
   function raffleConfirmedNextStep(): string {
     if (raffleState === 3) {
-      return "Your entry is recorded. The winner has been picked and settled — see the Winner section.";
+      return "Your entry is recorded. Winners have been picked and paid — see the Winners section.";
     }
     if (raffleState === 4) {
-      return "Your entry is recorded. This raffle was cancelled after the draw window passed and the prize was returned to the creator.";
-    }
-    if (raffleState === 5) {
       return "Your entry is recorded. This raffle was refunded to the creator.";
     }
     if (raffleState === 2) {
@@ -516,13 +513,13 @@ export function CommandPanel({
       }
       const beforeDeadline = nowSec !== undefined ? nowSec < endTime : status?.stamp === "Full";
       if (beforeDeadline) {
-        return "Your entry is recorded. This raffle is full — anyone can lock entries to start the draw now.";
+        return "Your entry is recorded. This raffle reached the 10,000-entrant limit and is ready for the draw.";
       }
-      return "Your entry is recorded. Entries are closed — check Next step to lock entries for the draw.";
+      return "Your entry is recorded. Entries are closed — the creator has 7 days to draw the winners, after which anyone can.";
     }
     return `Your entry is recorded. Entries close ${formatUtcDate(
       endTime
-    )}. After entries close, the winner is picked from future blocks on BNB Chain.`;
+    )}. After close, the creator draws the winners from future BNB Chain blocks (or anyone can after 7 days).`;
   }
 
   const closedStamp =
@@ -716,7 +713,7 @@ export function CommandPanel({
                 <li>Paste the command into your AI agent&apos;s chat and approve the transaction.</li>
                 <li>
                   {kind === "raffle"
-                    ? `Entries close ${formatUtcDate(endTime)}. After entries close, someone can start the draw.`
+                    ? `Entries close ${formatUtcDate(endTime)}. The creator has 7 days to draw the winners, then anyone can.`
                     : `Spots are first come, first served until ${formatUtcDate(endTime)} or sold out.`}
                 </li>
                 <li>Return to this page to see your entry confirmed in the list.</li>

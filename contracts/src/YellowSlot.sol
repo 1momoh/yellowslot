@@ -8,20 +8,9 @@ import {IAgentRegistry} from "./interfaces/IAgentRegistry.sol";
 
 /// @title YellowSlot
 /// @notice Fair access for AI agents: Agent ID-gated raffles (future-blockhash draw) and FCFS slot drops.
-/// @dev Raffles use a free commit-and-reveal future-blockhash draw:
-///      1. Entries close when `endTime` is reached or `maxEntrants` is filled.
-///      2. Anyone calls `closeAndCommit(id)` to freeze the entrant list and commit `targetBlock = block.number + commitDelayBlocks`.
-///      3. Once `block.number > targetBlock + 5` (i.e. from `targetBlock + 6`) and within `revealWindowBlocks`,
-///         anyone calls `draw(id)` to derive
-///         `seed = keccak256(abi.encode(h0, h1, h2, id, entrantCount, address(this), block.chainid))` from the block hashes
-///         of `targetBlock`, `targetBlock + 1`, and `targetBlock + 2` (using native `blockhash` within 256 blocks and
-///         EIP-2935 block history contract beyond 256 blocks when deployed). Winner selection, prize payout, and
-///         caller `drawBounty` settlement happen in the same transaction.
-///      4. If the reveal window expires without a draw, anyone can call `voidRaffle(id)` to permanently void the raffle
-///         (no re-roll ever) and return prize + bounty to the creator. Empty raffles can be refunded immediately after
-///         `endTime` via `refundEmpty(id)`.
-///      `block.prevrandao` / `block.difficulty` is never used.
-///      Credits are pooled per `(account, token)` across raffle prize/bounty/refund fallbacks and paid slot-drop proceeds.
+/// @dev Close after the deadline or at the entrant cap. During the creator's grace period, only
+///      the creator can commit or draw. Anyone can do both after grace. If a reveal expires,
+///      a new commitment preserves the entrant list and escrow. Draws use three future block hashes.
 contract YellowSlot is ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -41,11 +30,8 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Maximum duration from creation to endTime for raffles and slot drops.
     uint64 public constant MAX_DURATION = 30 days;
 
-    /// @notice Minimum native BNB draw bounty required for every raffle so drawing is always profitable.
-    uint256 public constant MIN_DRAW_BOUNTY = 0.0005 ether;
-
-    /// @notice Maximum native BNB draw bounty a raffle creator can attach.
-    uint256 public constant MAX_DRAW_BOUNTY = 0.05 ether;
+    uint32 public constant MAX_WINNERS = 100;
+    uint256 public constant CREATOR_DRAW_GRACE = 7 days;
 
     /// @notice Minimum commit delay in blocks between `closeAndCommit` and `targetBlock`.
     uint64 public constant MIN_COMMIT_DELAY_BLOCKS = 16;
@@ -65,7 +51,7 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Canonical EIP-2935 block history contract address pinned on BSC mainnet (56) and BSC testnet (97).
     address public constant CANONICAL_EIP2935_HISTORY = 0x0000F90827F1C53a10cb7A02335B175320002935;
 
-    /// @notice Gas stipend forwarded when pushing native BNB (prize, bounty, or refund).
+    /// @notice Gas stipend forwarded when pushing native BNB (prize, remainder, or refund).
     uint256 public constant NATIVE_PUSH_GAS_LIMIT = 50_000;
 
     /// @notice Gas stipend forwarded when pushing an ERC-20 token via self-call.
@@ -105,7 +91,6 @@ contract YellowSlot is ReentrancyGuard {
         Open,
         Committed,
         Completed,
-        Voided,
         Refunded
     }
 
@@ -113,16 +98,13 @@ contract YellowSlot is ReentrancyGuard {
         address creator;
         address prizeToken;
         uint256 prizeAmount;
-        uint256 drawBounty;
         uint64 endTime;
         uint64 targetBlock;
-        uint32 maxEntrants;
-        uint32 winnerIndex;
+        uint32 winnerCount;
+        uint32 drawnWinnerCount;
         RaffleState state;
         bytes32 termsHash;
         bytes32 seed;
-        address winner;
-        bytes32 winnerLabelhash;
     }
 
     struct Entrant {
@@ -147,14 +129,14 @@ contract YellowSlot is ReentrancyGuard {
 
     /// @notice When true, createRaffle, enterRaffle, createSlotDrop, and claimSlot are blocked.
     /// @dev Time continues while paused and deadlines are not extended on unpause, which shortens
-    ///      the practical entry/claim window. closeAndCommit, draw, voidRaffle, refundEmpty,
+    ///      the practical entry/claim window. closeAndCommit, draw, refundEmpty,
     ///      closeSlotDrop, withdraw, and withdrawTo are never blocked by pause.
     bool public paused;
 
     /// @notice Allowlist of vetted fixed-balance BEP-20 tokens (e.g. BSC USDT) permitted for prizes and paid slots.
     /// @dev Only vetted, non-rebasing, non-fee-on-transfer ERC-20 implementations should be allowlisted.
     ///      Delisting a token blocks new raffles, new slot drops, and new claims on existing paid drops,
-    ///      but never blocks draw settlement, refunds, voids, or withdrawals.
+    ///      but never blocks draw settlement, refunds or withdrawals.
     mapping(address => bool) public allowedTokens;
 
     /// @notice Next raffle ID to assign (1-indexed).
@@ -165,14 +147,14 @@ contract YellowSlot is ReentrancyGuard {
 
     mapping(uint256 => Raffle) internal _raffles;
     mapping(uint256 => Entrant[]) internal _raffleEntrants;
+    mapping(uint256 => uint32[]) internal _winnerIndexes;
     mapping(uint256 => mapping(bytes32 => bool)) internal _raffleEntered;
 
     mapping(uint256 => SlotDrop) internal _slotDrops;
     mapping(uint256 => mapping(bytes32 => bool)) internal _slotClaimed;
 
     /// @notice Pooled pull-payment credits per `(account, token)`. `token == address(0)` represents native BNB.
-    /// @dev Credits aggregate across a creator's slot drops, raffle refund/void fallbacks,
-    ///      bounty fallbacks, and fallback raffle prize credits.
+    /// @dev Credits aggregate across slot proceeds and raffle prize, remainder, and refund fallbacks.
     mapping(address => mapping(address => uint256)) internal _credits;
 
     // -------------------------------------------------------------------------
@@ -184,9 +166,8 @@ contract YellowSlot is ReentrancyGuard {
         address indexed creator,
         address prizeToken,
         uint256 prizeAmount,
-        uint256 drawBounty,
         uint64 endTime,
-        uint32 maxEntrants,
+        uint32 winnerCount,
         bytes32 termsHash
     );
 
@@ -205,9 +186,11 @@ contract YellowSlot is ReentrancyGuard {
     event RaffleDrawn(
         uint256 indexed id,
         bytes32 seed,
-        uint32 winnerIndex,
-        address indexed winner,
-        address indexed bountyPaidTo
+        uint32 configuredWinnerCount,
+        uint32 actualWinnerCount,
+        uint256 share,
+        uint256 remainder,
+        address indexed drawnBy
     );
 
     event RaffleWon(
@@ -226,12 +209,6 @@ contract YellowSlot is ReentrancyGuard {
         uint256 prizeAmount
     );
 
-    event BountyCredited(
-        uint256 indexed id,
-        address indexed recipient,
-        uint256 amount
-    );
-
     event ReturnCredited(
         uint256 indexed id,
         address indexed creator,
@@ -239,21 +216,13 @@ contract YellowSlot is ReentrancyGuard {
         uint256 amount
     );
 
-    event RaffleVoided(
-        uint256 indexed id,
-        address indexed creator,
-        address prizeToken,
-        uint256 prizeAmount,
-        uint256 drawBounty,
-        address indexed by
-    );
+    event RemainderReturned(uint256 indexed id, address indexed creator, address indexed token, uint256 amount);
 
     event RaffleRefunded(
         uint256 indexed id,
         address indexed creator,
         address prizeToken,
         uint256 prizeAmount,
-        uint256 drawBounty,
         address indexed by
     );
 
@@ -302,15 +271,14 @@ contract YellowSlot is ReentrancyGuard {
     error InvalidRecipient();
     error InvalidCommitDelay();
     error InvalidHistoryContract();
-    error DrawBountyTooLow();
-    error DrawBountyTooHigh();
     error OnlyOperator();
     error OnlyCreator();
+    error OnlyCreatorOrAfterGrace();
     error OnlySelf();
     error ContractPaused();
     error InvalidAmount();
     error InvalidEndTime();
-    error InvalidMaxEntrants();
+    error InvalidWinnerCount();
     error InvalidMaxSlots();
     error InvalidTermsHash();
     error InvalidMsgValue();
@@ -326,7 +294,7 @@ contract YellowSlot is ReentrancyGuard {
     error RaffleNotOpen();
     error RaffleNotCommitted();
     error RaffleNotClosable();
-    error RaffleNotVoidable();
+    error RevealWindowStillOpen();
     error DrawTooEarly();
     error RevealWindowExpired();
     error BlockHashUnavailable(uint256 blockNumber);
@@ -412,7 +380,7 @@ contract YellowSlot is ReentrancyGuard {
 
     /// @notice Pause or unpause creation, raffle entry, and slot claims.
     /// @dev Time continues while paused and deadlines are not extended on unpause.
-    ///      Never blocks closeAndCommit, draw, voidRaffle, refundEmpty, closeSlotDrop, withdraw, or withdrawTo.
+    ///      Never blocks closeAndCommit, draw, refundEmpty, closeSlotDrop, withdraw, or withdrawTo.
     /// @param _paused New paused state.
     function setPaused(bool _paused) external onlyOperator {
         paused = _paused;
@@ -422,7 +390,7 @@ contract YellowSlot is ReentrancyGuard {
     /// @notice Allow or disallow a vetted fixed-balance BEP-20 token (e.g. USDT) for prizes and paid slots.
     /// @dev Only vetted, non-rebasing, non-fee-on-transfer ERC-20 implementations should be allowlisted.
     ///      Delisting blocks new raffles, new slot drops, and new paid claims on existing drops,
-    ///      but never blocks draw settlement, refunds, voids, or withdrawals.
+    ///      but never blocks draw settlement, refunds or withdrawals.
     /// @param token ERC-20 token address (must not be address(0)).
     /// @param allowed Whether the token is permitted.
     function setTokenAllowed(address token, bool allowed) external onlyOperator {
@@ -435,40 +403,26 @@ contract YellowSlot is ReentrancyGuard {
     // Raffles
     // -------------------------------------------------------------------------
 
-    /// @notice Create a new Agent ID-gated raffle and escrow its prize plus mandatory native BNB draw bounty.
-    /// @dev Caller must hold an Agent ID (`registry.balanceOf(msg.sender) > 0`), checked before taking funds or mutating state.
-    ///      For BNB prizes, msg.value must equal `prizeAmount + drawBounty`.
-    ///      For allowlisted ERC-20 prizes, msg.value must equal `drawBounty` and exact tokens are pulled.
-    ///      `drawBounty` must be between `MIN_DRAW_BOUNTY` (0.0005 BNB) and `MAX_DRAW_BOUNTY` (0.05 BNB).
-    /// @param prizeToken Prize token address, or address(0) for native BNB.
-    /// @param prizeAmount Prize amount (must be > 0).
-    /// @param endTime Unix timestamp when entry closes (must be in the future and <= now + MAX_DURATION).
-    /// @param maxEntrants Maximum number of entrants (1..MAX_ENTRANTS).
-    /// @param termsHash keccak256 of canonical JCS terms JSON (must be non-zero).
-    /// @param drawBounty Native BNB reward paid to whoever triggers `draw(id)` (MIN_DRAW_BOUNTY..MAX_DRAW_BOUNTY).
-    /// @return id Newly created raffle ID.
+    /// @notice Escrow a prize split across the configured number of winner slots.
     function createRaffle(
         address prizeToken,
         uint256 prizeAmount,
         uint64 endTime,
-        uint32 maxEntrants,
-        bytes32 termsHash,
-        uint256 drawBounty
+        uint32 winnerCount,
+        bytes32 termsHash
     ) external payable nonReentrant whenNotPaused returns (uint256 id) {
         _requireCreatorAgentId(msg.sender);
 
-        if (prizeAmount == 0) revert InvalidAmount();
-        if (drawBounty < MIN_DRAW_BOUNTY) revert DrawBountyTooLow();
-        if (drawBounty > MAX_DRAW_BOUNTY) revert DrawBountyTooHigh();
+        if (winnerCount == 0 || winnerCount > MAX_WINNERS) revert InvalidWinnerCount();
+        if (prizeAmount < winnerCount) revert InvalidAmount();
         if (endTime <= block.timestamp || endTime > block.timestamp + MAX_DURATION) revert InvalidEndTime();
-        if (maxEntrants == 0 || maxEntrants > MAX_ENTRANTS) revert InvalidMaxEntrants();
         if (termsHash == bytes32(0)) revert InvalidTermsHash();
 
         if (prizeToken == NATIVE_TOKEN) {
-            if (msg.value != prizeAmount + drawBounty) revert InvalidMsgValue();
+            if (msg.value != prizeAmount) revert InvalidMsgValue();
         } else {
             if (!allowedTokens[prizeToken]) revert TokenNotAllowed();
-            if (msg.value != drawBounty) revert InvalidMsgValue();
+            if (msg.value != 0) revert InvalidMsgValue();
             _pullExactToken(prizeToken, msg.sender, prizeAmount);
         }
 
@@ -477,19 +431,16 @@ contract YellowSlot is ReentrancyGuard {
             creator: msg.sender,
             prizeToken: prizeToken,
             prizeAmount: prizeAmount,
-            drawBounty: drawBounty,
             endTime: endTime,
             targetBlock: 0,
-            maxEntrants: maxEntrants,
-            winnerIndex: 0,
+            winnerCount: winnerCount,
+            drawnWinnerCount: 0,
             state: RaffleState.Open,
             termsHash: termsHash,
-            seed: bytes32(0),
-            winner: address(0),
-            winnerLabelhash: bytes32(0)
+            seed: bytes32(0)
         });
 
-        emit RaffleCreated(id, msg.sender, prizeToken, prizeAmount, drawBounty, endTime, maxEntrants, termsHash);
+        emit RaffleCreated(id, msg.sender, prizeToken, prizeAmount, endTime, winnerCount, termsHash);
     }
 
     /// @notice Enter an open raffle as an Agent ID holder (`registry.balanceOf(msg.sender) > 0`, one entry per Agent ID wallet).
@@ -501,7 +452,7 @@ contract YellowSlot is ReentrancyGuard {
         if (r.state == RaffleState.None) revert RaffleNotFound();
         if (r.state != RaffleState.Open) revert RaffleNotOpen();
         if (block.timestamp >= r.endTime) revert RaffleEnded();
-        if (_raffleEntrants[id].length >= r.maxEntrants) revert RaffleFull();
+        if (_raffleEntrants[id].length >= MAX_ENTRANTS) revert RaffleFull();
 
         bytes32 labelhash = _requireAgentId(msg.sender);
         if (_raffleEntered[id][labelhash]) revert AlreadyEntered();
@@ -512,125 +463,57 @@ contract YellowSlot is ReentrancyGuard {
         emit RaffleEntered(id, msg.sender, labelhash);
     }
 
-    /// @notice Freeze the entrant list and commit a future target block for an ended or full raffle with >= 1 entrant.
-    /// @dev Permissionless and never blocked by pause. Sets `targetBlock = block.number + commitDelayBlocks`.
-    ///      If `entrantCount == 0` after `endTime`, call `refundEmpty(id)` instead.
-    /// @param id Raffle ID.
-    /// @return targetBlock First of the three consecutive future blocks used to derive the draw seed.
-    function closeAndCommit(uint256 id) external returns (uint64 targetBlock) {
+    /// @notice Commit a future target block for an ended or full raffle, or replace an expired commitment.
+    function closeAndCommit(uint256 id) external nonReentrant returns (uint64 targetBlock) {
         Raffle storage r = _raffles[id];
         if (r.state == RaffleState.None) revert RaffleNotFound();
-        if (r.state != RaffleState.Open) revert RaffleNotOpen();
+        if (!_canSettle(r)) revert OnlyCreatorOrAfterGrace();
 
         uint256 count = _raffleEntrants[id].length;
-        if (count == 0) revert NoEntrants();
-        if (block.timestamp < r.endTime && count < r.maxEntrants) revert RaffleNotClosable();
+        if (r.state == RaffleState.Committed) {
+            if (block.number <= uint256(r.targetBlock) + revealWindowBlocks) revert RevealWindowStillOpen();
+        } else {
+            if (r.state != RaffleState.Open) revert RaffleNotOpen();
+            if (count == 0) revert NoEntrants();
+            if (block.timestamp < r.endTime && count < MAX_ENTRANTS) revert RaffleNotClosable();
+        }
 
         targetBlock = uint64(block.number) + commitDelayBlocks;
         r.state = RaffleState.Committed;
         r.targetBlock = targetBlock;
-
         emit DrawCommitted(id, targetBlock, count);
     }
 
-    /// @notice Draw the winner from the three consecutive committed future block hashes and settle prize + bounty.
-    /// @dev Permissionless and never blocked by pause or token delisting.
-    ///      Requires `state == Committed`, `block.number > targetBlock + 5` (i.e. from `targetBlock + 6`),
-    ///      and `block.number <= targetBlock + revealWindowBlocks`.
-    ///      Uses native `blockhash` when `block.number - n <= 256` and EIP-2935 history contract beyond 256 blocks.
-    ///      Never uses `block.prevrandao` / `block.difficulty`.
-    ///      Pushes prize to winner (credit fallback on failure) and pushes `drawBounty` to `msg.sender` (credit fallback on failure).
-    ///      `RaffleDrawn.bountyPaidTo` is `msg.sender` when the bounty push succeeded directly, or `address(0)` when credited.
-    /// @param id Raffle ID.
+    /// @notice Select unique winners using the committed block hashes and settle the full prize.
     function draw(uint256 id) external nonReentrant {
         Raffle storage r = _raffles[id];
         if (r.state == RaffleState.None) revert RaffleNotFound();
         if (r.state != RaffleState.Committed) revert RaffleNotCommitted();
+        if (!_canSettle(r)) revert OnlyCreatorOrAfterGrace();
 
-        uint256 tBlock = uint256(r.targetBlock);
-        if (block.number <= tBlock + DRAW_FINALITY_GUARD_BLOCKS) revert DrawTooEarly();
-        if (block.number > tBlock + revealWindowBlocks) revert RevealWindowExpired();
+        uint256 target = r.targetBlock;
+        if (block.number <= target + DRAW_FINALITY_GUARD_BLOCKS) revert DrawTooEarly();
+        if (block.number > target + revealWindowBlocks) revert RevealWindowExpired();
 
-        Entrant[] storage entrants = _raffleEntrants[id];
-        bytes32 seed = _computeSeed(tBlock, id, entrants.length);
-        uint32 winnerIndex = uint32(uint256(seed) % entrants.length);
-        Entrant memory winnerEntrant = entrants[winnerIndex];
+        uint256 count = _raffleEntrants[id].length;
+        bytes32 seed = _computeSeed(target, id, count);
+        uint32 actual = count < r.winnerCount ? uint32(count) : r.winnerCount;
+        uint256 share = r.prizeAmount / r.winnerCount;
+        uint256 remainder = r.prizeAmount - share * actual;
 
-        address prizeToken = r.prizeToken;
-        uint256 prizeAmount = r.prizeAmount;
-        uint256 bounty = r.drawBounty;
-
-        // Write terminal state BEFORE external pushes and gas reserve check (BD-11).
         r.state = RaffleState.Completed;
         r.seed = seed;
-        r.winnerIndex = winnerIndex;
-        r.winner = winnerEntrant.agent;
-        r.winnerLabelhash = winnerEntrant.labelhash;
-
-        // Reserve enough gas immediately before external pushes for both prize push and bounty push
-        // plus fallback credit writes and trailing events.
-        {
-            uint256 prizePushGas = prizeToken == NATIVE_TOKEN ? NATIVE_PUSH_GAS_LIMIT : TOKEN_PUSH_GAS_LIMIT;
-            uint256 bountyGas = bounty > 0 ? NATIVE_PUSH_GAS_LIMIT + SETTLE_FALLBACK_GAS_RESERVE : 0;
-            if (gasleft() < prizePushGas + SETTLE_FALLBACK_GAS_RESERVE + bountyGas) revert InsufficientGas();
+        r.drawnWinnerCount = actual;
+        _selectWinners(id, seed, uint32(count), actual);
+        _payWinners(id, r.prizeToken, share);
+        if (remainder != 0) {
+            _returnPrize(id, r.creator, r.prizeToken, remainder);
+            emit RemainderReturned(id, r.creator, r.prizeToken, remainder);
         }
-
-        // Push prize to winner (fallback to credit).
-        if (prizeToken == NATIVE_TOKEN) {
-            if (!_tryPushNative(winnerEntrant.agent, prizeAmount)) {
-                _credits[winnerEntrant.agent][NATIVE_TOKEN] += prizeAmount;
-                emit PrizeCredited(id, winnerEntrant.agent, NATIVE_TOKEN, prizeAmount);
-            }
-        } else {
-            try this._tryPushExactToken{gas: TOKEN_PUSH_GAS_LIMIT}(prizeToken, winnerEntrant.agent, prizeAmount) {} catch {
-                _credits[winnerEntrant.agent][prizeToken] += prizeAmount;
-                emit PrizeCredited(id, winnerEntrant.agent, prizeToken, prizeAmount);
-            }
-        }
-
-        // Push draw bounty to caller (fallback to credit).
-        address bountyPaidTo = address(0);
-        if (bounty > 0) {
-            if (_tryPushNative(msg.sender, bounty)) {
-                bountyPaidTo = msg.sender;
-            } else {
-                _credits[msg.sender][NATIVE_TOKEN] += bounty;
-                emit BountyCredited(id, msg.sender, bounty);
-            }
-        }
-
-        emit RaffleDrawn(id, seed, winnerIndex, winnerEntrant.agent, bountyPaidTo);
-        emit RaffleWon(id, winnerEntrant.agent, winnerEntrant.labelhash, prizeToken, prizeAmount, msg.sender);
+        emit RaffleDrawn(id, seed, r.winnerCount, actual, share, remainder, msg.sender);
     }
 
-    /// @notice Permanently void a committed raffle whose reveal window expired.
-    /// @dev Permissionless and never blocked by pause or token delisting. No re-roll is ever permitted.
-    ///      Raffles with entrants cannot be voided while uncommitted; empty raffles use `refundEmpty(id)`.
-    ///      Entrants paid only gas (entry is free). Returns escrowed prize AND drawBounty to creator (push, fallback credit).
-    /// @param id Raffle ID.
-    function voidRaffle(uint256 id) external nonReentrant {
-        Raffle storage r = _raffles[id];
-        if (r.state == RaffleState.None) revert RaffleNotFound();
-        if (r.state != RaffleState.Committed || block.number <= uint256(r.targetBlock) + revealWindowBlocks) {
-            revert RaffleNotVoidable();
-        }
-
-        address creator = r.creator;
-        address prizeToken = r.prizeToken;
-        uint256 prizeAmount = r.prizeAmount;
-        uint256 bounty = r.drawBounty;
-
-        r.state = RaffleState.Voided;
-        emit RaffleVoided(id, creator, prizeToken, prizeAmount, bounty, msg.sender);
-
-        // Check gas immediately before external pushes (after state writes and event).
-        _requireReturnGas(prizeToken, bounty);
-        _returnPrizeAndBounty(id, creator, prizeToken, prizeAmount, bounty);
-    }
-
-    /// @notice Refund an ended raffle that received zero entrants by returning prize and bounty to the creator.
-    /// @dev Permissionless and never blocked by pause or token delisting. Pushes funds to creator with credit fallback.
-    /// @param id Raffle ID.
+    /// @notice Anyone can return the full prize of an ended, open raffle with no entrants.
     function refundEmpty(uint256 id) external nonReentrant {
         Raffle storage r = _raffles[id];
         if (r.state == RaffleState.None) revert RaffleNotFound();
@@ -638,17 +521,9 @@ contract YellowSlot is ReentrancyGuard {
         if (block.timestamp < r.endTime) revert RaffleNotEnded();
         if (_raffleEntrants[id].length != 0) revert HasEntrants();
 
-        address creator = r.creator;
-        address prizeToken = r.prizeToken;
-        uint256 prizeAmount = r.prizeAmount;
-        uint256 bounty = r.drawBounty;
-
         r.state = RaffleState.Refunded;
-        emit RaffleRefunded(id, creator, prizeToken, prizeAmount, bounty, msg.sender);
-
-        // Check gas immediately before external pushes (after state writes and event).
-        _requireReturnGas(prizeToken, bounty);
-        _returnPrizeAndBounty(id, creator, prizeToken, prizeAmount, bounty);
+        emit RaffleRefunded(id, r.creator, r.prizeToken, r.prizeAmount, msg.sender);
+        _returnPrize(id, r.creator, r.prizeToken, r.prizeAmount);
     }
 
     // -------------------------------------------------------------------------
@@ -784,7 +659,7 @@ contract YellowSlot is ReentrancyGuard {
     // Self-Only Atomic Token Push Helper
     // -------------------------------------------------------------------------
 
-    /// @dev Self-only wrapper around `_pushExactToken` so `draw`, `voidRaffle`, and `refundEmpty` can atomically
+    /// @dev Self-only wrapper around `_pushExactToken` so `draw` and `refundEmpty` can atomically
     ///      catch transfer failures and unexpected balance deltas without losing escrowed tokens.
     function _tryPushExactToken(address token, address to, uint256 expectedAmount) external {
         if (msg.sender != address(this)) revert OnlySelf();
@@ -853,26 +728,49 @@ contract YellowSlot is ReentrancyGuard {
         return t + revealWindowBlocks;
     }
 
-    /// @notice Returns true if `closeAndCommit(id)` can currently be called.
+    function getWinners(uint256 id)
+        external view returns (address[] memory agents, bytes32[] memory labelhashes, uint32[] memory indexes, uint256 share)
+    {
+        indexes = _winnerIndexes[id];
+        agents = new address[](indexes.length);
+        labelhashes = new bytes32[](indexes.length);
+        for (uint256 i; i < indexes.length; ++i) {
+            Entrant storage e = _raffleEntrants[id][indexes[i]];
+            agents[i] = e.agent;
+            labelhashes[i] = e.labelhash;
+        }
+        if (indexes.length != 0) share = _raffles[id].prizeAmount / _raffles[id].winnerCount;
+    }
+
+    function creatorDrawDeadline(uint256 id) public view returns (uint256) {
+        uint64 endTime = _raffles[id].endTime;
+        return endTime == 0 ? 0 : uint256(endTime) + CREATOR_DRAW_GRACE;
+    }
+
+    /// @notice Whether the creator's exclusive settlement period has elapsed.
+    function publicDrawOpen(uint256 id) external view returns (bool) {
+        uint256 deadline = creatorDrawDeadline(id);
+        return deadline != 0 && block.timestamp >= deadline;
+    }
+
+    /// @notice Whether the caller can currently commit or recommit.
     function canCommit(uint256 id) external view returns (bool) {
         Raffle storage r = _raffles[id];
+        if (!_canSettle(r)) return false;
+        if (r.state == RaffleState.Committed) {
+            return block.number > uint256(r.targetBlock) + revealWindowBlocks;
+        }
         if (r.state != RaffleState.Open) return false;
         uint256 count = _raffleEntrants[id].length;
-        return count > 0 && (block.timestamp >= r.endTime || count >= r.maxEntrants);
+        return count > 0 && (block.timestamp >= r.endTime || count >= MAX_ENTRANTS);
     }
 
-    /// @notice Returns true if `draw(id)` is height-eligible (simulate before sending to verify block hashes).
+    /// @notice Whether the caller is eligible to draw at this height. Simulate to verify block hashes.
     function canDraw(uint256 id) external view returns (bool) {
         Raffle storage r = _raffles[id];
-        if (r.state != RaffleState.Committed) return false;
-        uint256 t = uint256(r.targetBlock);
+        if (r.state != RaffleState.Committed || !_canSettle(r)) return false;
+        uint256 t = r.targetBlock;
         return block.number > t + DRAW_FINALITY_GUARD_BLOCKS && block.number <= t + revealWindowBlocks;
-    }
-
-    /// @notice Returns true if `voidRaffle(id)` can currently be called.
-    function canVoid(uint256 id) external view returns (bool) {
-        Raffle storage r = _raffles[id];
-        return r.state == RaffleState.Committed && block.number > uint256(r.targetBlock) + revealWindowBlocks;
     }
 
     /// @notice Returns true if `refundEmpty(id)` can currently be called.
@@ -889,7 +787,8 @@ contract YellowSlot is ReentrancyGuard {
         bytes32 h0 = _getBlockHash(tBlock);
         bytes32 h1 = _getBlockHash(tBlock + 1);
         bytes32 h2 = _getBlockHash(tBlock + 2);
-        return keccak256(abi.encode(h0, h1, h2, id, count, address(this), block.chainid));
+        // Include the target so each commitment has a distinct seed input.
+        return keccak256(abi.encode(h0, h1, h2, id, count, address(this), block.chainid, tBlock));
     }
 
     function _getBlockHash(uint256 blockNum) internal view returns (bytes32 h) {
@@ -911,42 +810,61 @@ contract YellowSlot is ReentrancyGuard {
         }
     }
 
-    /// @dev Each outbound leg reserves its own `SETTLE_FALLBACK_GAS_RESERVE` so two fresh credit SSTOREs
-    ///      and `ReturnCredited` events fit even if both pushes consume their full stipend and fail.
-    function _requireReturnGas(address prizeToken, uint256 bounty) internal view {
-        if (prizeToken == NATIVE_TOKEN) {
-            if (gasleft() < NATIVE_PUSH_GAS_LIMIT + SETTLE_FALLBACK_GAS_RESERVE) revert InsufficientGas();
-        } else {
-            uint256 bountyGas = bounty > 0 ? NATIVE_PUSH_GAS_LIMIT + SETTLE_FALLBACK_GAS_RESERVE : 0;
-            if (gasleft() < TOKEN_PUSH_GAS_LIMIT + SETTLE_FALLBACK_GAS_RESERVE + bountyGas) revert InsufficientGas();
+    function _canSettle(Raffle storage r) internal view returns (bool) {
+        return msg.sender == r.creator || block.timestamp >= uint256(r.endTime) + CREATOR_DRAW_GRACE;
+    }
+
+    function _selectWinners(uint256 id, bytes32 seed, uint32 remaining, uint32 actual) internal {
+        // Partial Fisher–Yates: remember only the swaps made in the shrinking pool.
+        uint32[MAX_WINNERS] memory positions;
+        uint32[MAX_WINNERS] memory replacements;
+        for (uint32 i; i < actual; ++i) {
+            uint32 pick = uint32(uint256(keccak256(abi.encode(seed, i))) % remaining);
+            _winnerIndexes[id].push(_swappedIndex(positions, replacements, i, pick));
+            positions[i] = pick;
+            --remaining;
+            replacements[i] = _swappedIndex(positions, replacements, i, remaining);
         }
     }
 
-    function _returnPrizeAndBounty(
-        uint256 id,
-        address creator,
-        address prizeToken,
-        uint256 prizeAmount,
-        uint256 bounty
-    ) internal {
-        if (prizeToken == NATIVE_TOKEN) {
-            uint256 totalNative = prizeAmount + bounty;
-            if (!_tryPushNative(creator, totalNative)) {
-                _credits[creator][NATIVE_TOKEN] += totalNative;
-                emit ReturnCredited(id, creator, NATIVE_TOKEN, totalNative);
-            }
-        } else {
-            try this._tryPushExactToken{gas: TOKEN_PUSH_GAS_LIMIT}(prizeToken, creator, prizeAmount) {} catch {
-                _credits[creator][prizeToken] += prizeAmount;
-                emit ReturnCredited(id, creator, prizeToken, prizeAmount);
-            }
-            if (bounty > 0) {
-                if (!_tryPushNative(creator, bounty)) {
-                    _credits[creator][NATIVE_TOKEN] += bounty;
-                    emit ReturnCredited(id, creator, NATIVE_TOKEN, bounty);
-                }
-            }
+    function _swappedIndex(
+        uint32[MAX_WINNERS] memory positions,
+        uint32[MAX_WINNERS] memory replacements,
+        uint32 used,
+        uint32 index
+    ) internal pure returns (uint32) {
+        while (used != 0) {
+            --used;
+            if (positions[used] == index) return replacements[used];
         }
+        return index;
+    }
+
+    function _payWinners(uint256 id, address token, uint256 share) internal {
+        uint32[] storage indexes = _winnerIndexes[id];
+        for (uint256 i; i < indexes.length; ++i) {
+            Entrant storage e = _raffleEntrants[id][indexes[i]];
+            if (!_pushOrCredit(e.agent, token, share)) emit PrizeCredited(id, e.agent, token, share);
+            emit RaffleWon(id, e.agent, e.labelhash, token, share, msg.sender);
+        }
+    }
+
+    function _returnPrize(uint256 id, address creator, address token, uint256 amount) internal {
+        if (!_pushOrCredit(creator, token, amount)) emit ReturnCredited(id, creator, token, amount);
+    }
+
+    function _pushOrCredit(address recipient, address token, uint256 amount) internal returns (bool pushed) {
+        uint256 pushGas = token == NATIVE_TOKEN ? NATIVE_PUSH_GAS_LIMIT : TOKEN_PUSH_GAS_LIMIT;
+        if (gasleft() < pushGas + SETTLE_FALLBACK_GAS_RESERVE) revert InsufficientGas();
+
+        if (token == NATIVE_TOKEN) {
+            pushed = _tryPushNative(recipient, amount);
+        } else {
+            try this._tryPushExactToken{gas: TOKEN_PUSH_GAS_LIMIT}(token, recipient, amount) {
+                pushed = true;
+            } catch {}
+        }
+        if (!pushed) _credits[recipient][token] += amount;
     }
 
     function _withdraw(address account, address token, address recipient) internal returns (uint256 amount) {

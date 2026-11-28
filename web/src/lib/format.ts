@@ -1,12 +1,11 @@
 import { formatUnits, maxUint256, parseUnits } from "viem";
-import { ACTIVE_CHAIN, tokenSymbol, ZERO_ADDRESS } from "./config";
+import { ACTIVE_CHAIN, MAX_ENTRANTS, tokenSymbol, ZERO_ADDRESS } from "./config";
 
 export const RAFFLE_STATES = [
   "None",
   "Open",
   "Committed",
   "Completed",
-  "Voided",
   "Refunded",
 ] as const;
 
@@ -20,24 +19,19 @@ export function raffleStampLabel(
   state: number,
   endTime: number,
   nowSec: number,
-  opts?: { entrants?: number; maxEntrants?: number; paused?: boolean }
+  opts?: { entrants?: number; paused?: boolean }
 ): string {
   if (state === 1) {
     if (opts?.paused) return "Paused";
     if (nowSec >= endTime) return "Awaiting draw";
-    if (
-      opts?.entrants !== undefined &&
-      opts?.maxEntrants !== undefined &&
-      opts.entrants >= opts.maxEntrants
-    ) {
+    if (opts?.entrants !== undefined && opts.entrants >= MAX_ENTRANTS) {
       return "Full";
     }
     return "Open";
   }
   if (state === 2) return "Committed";
-  if (state === 3) return "Won";
-  if (state === 4) return "Cancelled";
-  if (state === 5) return "Refunded";
+  if (state === 3) return "Drawn";
+  if (state === 4) return "Refunded";
   return "Unknown";
 }
 

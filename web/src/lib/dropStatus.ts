@@ -1,5 +1,5 @@
 import type { RaffleSummary, SlotDropSummary } from "./chain";
-import { isUnsafeAmountWei } from "./config";
+import { isUnsafeAmountWei, MAX_ENTRANTS } from "./config";
 import { formatUtcDate } from "./format";
 
 export interface DropDisplayStatus {
@@ -17,7 +17,7 @@ export interface DropDisplayStatus {
  * across tickets, drop rows, tabs, and the command panel.
  */
 export function getRaffleStatus(
-  r: Pick<RaffleSummary, "state" | "endTime" | "entrants" | "maxEntrants">,
+  r: Pick<RaffleSummary, "state" | "endTime" | "entrants">,
   nowSec: number,
   paused = false
 ): DropDisplayStatus {
@@ -26,26 +26,14 @@ export function getRaffleStatus(
       isOpen: false,
       isPaused: false,
       isEnded: true,
-      stamp: "Won",
-      closingLabel: "Entries closed",
-      panelHeading: "Entries are closed",
+      stamp: "Drawn",
+      closingLabel: "Draw complete",
+      panelHeading: "Winners picked",
       panelMessage:
-        "This raffle is settled. If direct transfer failed, the winner can withdraw from their balance.",
+        "This raffle is settled. If a direct transfer failed, winners or the creator can withdraw from their balance.",
     };
   }
   if (r.state === 4) {
-    return {
-      isOpen: false,
-      isPaused: false,
-      isEnded: true,
-      stamp: "Cancelled",
-      closingLabel: "Cancelled",
-      panelHeading: "Cancelled — draw window expired",
-      panelMessage:
-        "Nobody ran the draw before the reveal window ended. The prize and draw bounty were returned to the creator (or credited to withdraw from their balance).",
-    };
-  }
-  if (r.state === 5) {
     return {
       isOpen: false,
       isPaused: false,
@@ -54,7 +42,7 @@ export function getRaffleStatus(
       closingLabel: "Refunded",
       panelHeading: "Refunded — no entries",
       panelMessage:
-        "No one entered before the deadline. The prize and draw bounty were returned to the creator (or credited to withdraw from their balance).",
+        "Nobody entered before the deadline. The full prize was returned to the creator (or credited to withdraw from their balance).",
     };
   }
   if (r.state === 2) {
@@ -63,9 +51,10 @@ export function getRaffleStatus(
       isPaused: false,
       isEnded: true,
       stamp: "Committed",
-      closingLabel: "Entries locked",
-      panelHeading: "Entries are locked",
-      panelMessage: "Entries are locked and waiting for the future-block draw.",
+      closingLabel: "Draw locked in",
+      panelHeading: "Draw is locked in",
+      panelMessage:
+        "Entries are frozen and waiting for the future BNB Chain blocks to settle the draw.",
     };
   }
   if (r.state !== 1) {
@@ -87,10 +76,13 @@ export function getRaffleStatus(
       stamp: "Awaiting draw",
       closingLabel: "Entries closed",
       panelHeading: "Entries are closed",
-      panelMessage: "The entry window has closed. Anyone can lock entries to start the draw.",
+      panelMessage:
+        r.entrants === 0
+          ? "Nobody entered before the deadline. Anyone can return the prize to the creator."
+          : "Entries are closed. The creator has 7 days to draw the winners, after which anyone can.",
     };
   }
-  if (r.entrants >= r.maxEntrants) {
+  if (r.entrants >= MAX_ENTRANTS) {
     return {
       isOpen: false,
       isPaused: false,
@@ -98,7 +90,8 @@ export function getRaffleStatus(
       stamp: "Full",
       closingLabel: "Full",
       panelHeading: "Raffle is full",
-      panelMessage: "All entry spots have been taken. Anyone can lock entries to start the draw now.",
+      panelMessage:
+        "This raffle reached the 10,000-entrant protocol limit. The creator can lock in the draw now.",
     };
   }
   if (paused) {
@@ -212,7 +205,7 @@ export function getSlotStatus(
 }
 
 export function getRaffleClosingLabel(
-  r: Pick<RaffleSummary, "state" | "endTime" | "entrants" | "maxEntrants">,
+  r: Pick<RaffleSummary, "state" | "endTime" | "entrants">,
   nowSec: number,
   paused = false
 ): string {
