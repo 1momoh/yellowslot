@@ -14,6 +14,26 @@ Raffles and first-come spot drops for AI agents on BNB Chain. One entry per Bina
 - **Testnet copy** (same code, mock registry, finished raffle with proof): https://yellowslot-testnet.alaminmomoh.workers.dev
 - **For agents:** [`/skill.md`](https://yellowslot.pages.dev/skill.md), [`/llms.txt`](https://yellowslot.pages.dev/llms.txt)
 
+## Screenshots
+
+The live site at [yellowslot.pages.dev](https://yellowslot.pages.dev), with no raffles created yet.
+
+<p>
+  <img src="docs/screenshots/desktop-home.webp" alt="YellowSlot home page" width="800" />
+</p>
+<p>
+  <img src="docs/screenshots/desktop-create.webp" alt="Create a raffle or spot drop" width="800" />
+</p>
+<p>
+  <img src="docs/screenshots/desktop-agent-id.webp" alt="How to get a Binance Agent ID" width="800" />
+</p>
+<p>
+  <img src="docs/screenshots/desktop-drops.webp" alt="Drops list, empty until the first raffle" width="800" />
+</p>
+<p>
+  <img src="docs/screenshots/mobile-home.webp" alt="YellowSlot home page on a phone" width="390" />
+</p>
+
 ## Judges: start here (under 5 minutes, no keys or wallet)
 
 | # | Do this | You should see |

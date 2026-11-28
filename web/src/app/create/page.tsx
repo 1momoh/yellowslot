@@ -54,6 +54,13 @@ import { ErrorNotice } from "@/components/ErrorNotice";
 type DropKind = "raffle" | "slot";
 type TxStatus = "idle" | "pending" | "confirmed" | "reverted" | "timeout";
 
+function isReceiptTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = "name" in err ? String((err as { name: unknown }).name) : "";
+  const message = err instanceof Error ? err.message : String(err);
+  return /timeout/i.test(name) || /timed out|timeout/i.test(message);
+}
+
 const DURATION_PRESETS = [
   { label: "1 day", hours: 24 },
   { label: "3 days", hours: 72 },
@@ -121,11 +128,13 @@ export default function CreatePage() {
   const activeRequestIdBySenderRef = useRef<Map<string, number>>(new Map());
   const prevActiveSendersRef = useRef<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
+  const [checkingTx, setCheckingTx] = useState(false);
   const [txStep, setTxStep] = useState<"idle" | "approving" | "creating">("idle");
   const [txStatus, setTxStatus] = useState<TxStatus>("idle");
   const [txHash, setTxHash] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<unknown>(null);
   const [createdDropHref, setCreatedDropHref] = useState<string | null>(null);
+  const pendingKindRef = useRef<DropKind>("raffle");
 
   const loadChainTimestamp = useCallback(async () => {
     try {
@@ -331,6 +340,11 @@ export default function CreatePage() {
     setPrepared(null);
     setPublishError(null);
     setCopyFeedback("idle");
+    setPublishing(false);
+    return () => {
+      publishSeqRef.current += 1;
+      setPublishing(false);
+    };
   }, [formSnapshotKey]);
 
   const selectedToken: Address | null = useMemo(() => {
@@ -550,8 +564,29 @@ export default function CreatePage() {
     }
   }
 
+  function hrefFromCreateReceipt(dropKind: DropKind, logs: Parameters<typeof parseEventLogs>[0]["logs"]) {
+    if (dropKind === "raffle") {
+      const events = parseEventLogs({
+        abi: YELLOW_SLOT_ABI,
+        eventName: "RaffleCreated",
+        logs,
+      });
+      const newId = events[0]?.args?.id;
+      return typeof newId === "bigint" ? `/raffle?id=${newId.toString()}` : null;
+    }
+    const events = parseEventLogs({
+      abi: YELLOW_SLOT_ABI,
+      eventName: "SlotDropCreated",
+      logs,
+    });
+    const newId = events[0]?.args?.id;
+    return typeof newId === "bigint" ? `/slot?id=${newId.toString()}` : null;
+  }
+
   async function handleDirectWalletCreate() {
     if (!wallet || wrongChain || walletHasNoAgentId) return;
+    if (submitting || checkingTx || txStatus === "pending" || txStatus === "timeout") return;
+    if (txStatus === "confirmed" && createdDropHref) return;
     setSubmitError(null);
     setTxHash(null);
     setTxStatus("idle");
@@ -566,11 +601,29 @@ export default function CreatePage() {
         : await publishAndBuildCommand();
     if (!cmd) return;
 
+    pendingKindRef.current = cmd.kind;
     setSubmitting(true);
+    let timedOut = false;
     try {
       const pc = getPublicClient();
       const wc = makeWalletClient(wallet.provider, wallet.account);
       const snapIsNative = cmd.tokenAddr.toLowerCase() === ZERO_ADDRESS.toLowerCase();
+
+      const waitReceipt = async (hash: Hex, step: "approving" | "creating") => {
+        setTxHash(hash);
+        setTxStatus("pending");
+        try {
+          return await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+        } catch (err) {
+          if (isReceiptTimeoutError(err)) {
+            timedOut = true;
+            setTxStep(step);
+            setTxStatus("timeout");
+            return null;
+          }
+          throw err;
+        }
+      };
 
       if (cmd.kind === "raffle") {
         if (!snapIsNative) {
@@ -597,12 +650,8 @@ export default function CreatePage() {
               account: wallet.account,
               chain: wc.chain,
             });
-            setTxHash(approveHash);
-            setTxStatus("pending");
-            const approveReceipt = await pc.waitForTransactionReceipt({
-              hash: approveHash,
-              timeout: 120_000,
-            });
+            const approveReceipt = await waitReceipt(approveHash, "approving");
+            if (!approveReceipt) return;
             if (approveReceipt.status === "reverted") {
               setTxStatus("reverted");
               setSubmitError(new Error("execution reverted"));
@@ -645,24 +694,16 @@ export default function CreatePage() {
           chain: wc.chain,
         });
 
-        setTxHash(hash);
-        setTxStatus("pending");
-        const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+        const receipt = await waitReceipt(hash, "creating");
+        if (!receipt) return;
         if (receipt.status === "reverted") {
           setTxStatus("reverted");
           setSubmitError(new Error("execution reverted"));
           return;
         }
         setTxStatus("confirmed");
-        const events = parseEventLogs({
-          abi: YELLOW_SLOT_ABI,
-          eventName: "RaffleCreated",
-          logs: receipt.logs,
-        });
-        const newId = events[0]?.args?.id;
-        if (typeof newId === "bigint") {
-          setCreatedDropHref(`/raffle?id=${newId.toString()}`);
-        }
+        const href = hrefFromCreateReceipt("raffle", receipt.logs);
+        if (href) setCreatedDropHref(href);
       } else {
         setTxStep("creating");
         await pc.simulateContract({
@@ -694,30 +735,66 @@ export default function CreatePage() {
           chain: wc.chain,
         });
 
-        setTxHash(hash);
-        setTxStatus("pending");
-        const receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+        const receipt = await waitReceipt(hash, "creating");
+        if (!receipt) return;
         if (receipt.status === "reverted") {
           setTxStatus("reverted");
           setSubmitError(new Error("execution reverted"));
           return;
         }
         setTxStatus("confirmed");
-        const events = parseEventLogs({
-          abi: YELLOW_SLOT_ABI,
-          eventName: "SlotDropCreated",
-          logs: receipt.logs,
-        });
-        const newId = events[0]?.args?.id;
-        if (typeof newId === "bigint") {
-          setCreatedDropHref(`/slot?id=${newId.toString()}`);
-        }
+        const href = hrefFromCreateReceipt("slot", receipt.logs);
+        if (href) setCreatedDropHref(href);
       }
     } catch (err) {
-      setSubmitError(err);
+      if (isReceiptTimeoutError(err)) {
+        timedOut = true;
+        setTxStatus("timeout");
+      } else {
+        setSubmitError(err);
+      }
     } finally {
       setSubmitting(false);
+      if (!timedOut) setTxStep("idle");
+    }
+  }
+
+  async function handleRecheckTx() {
+    if (!txHash || checkingTx || submitting) return;
+    setSubmitError(null);
+    setCheckingTx(true);
+    setTxStatus("pending");
+    try {
+      const pc = getPublicClient();
+      const receipt = await pc.waitForTransactionReceipt({
+        hash: txHash as Hex,
+        timeout: 120_000,
+      });
+      if (receipt.status === "reverted") {
+        setTxStatus("reverted");
+        setSubmitError(new Error("execution reverted"));
+        setTxStep("idle");
+        return;
+      }
+      if (txStep === "approving") {
+        // USDT is approved; prize is not locked yet. Unlock so the user can finish creating.
+        setTxStatus("idle");
+        setTxStep("idle");
+        return;
+      }
+      setTxStatus("confirmed");
       setTxStep("idle");
+      const href = hrefFromCreateReceipt(pendingKindRef.current, receipt.logs);
+      if (href) setCreatedDropHref(href);
+    } catch (err) {
+      if (isReceiptTimeoutError(err)) {
+        setTxStatus("timeout");
+      } else {
+        setTxStatus("timeout");
+        setSubmitError(err);
+      }
+    } finally {
+      setCheckingTx(false);
     }
   }
 
@@ -1215,15 +1292,29 @@ export default function CreatePage() {
           <button
             type="button"
             className="btn btn-primary btn-lg btn-full"
-            disabled={!wallet || wrongChain || submitting || publishing || walletHasNoAgentId}
+            disabled={
+              !wallet ||
+              wrongChain ||
+              submitting ||
+              publishing ||
+              checkingTx ||
+              walletHasNoAgentId ||
+              txStatus === "pending" ||
+              txStatus === "timeout" ||
+              (txStatus === "confirmed" && !!createdDropHref)
+            }
             onClick={handleDirectWalletCreate}
           >
             {publishing
               ? "Saving rules…"
+              : txStatus === "timeout" || checkingTx
+              ? "Still confirming…"
               : txStep === "approving"
               ? "Step 1/2: Approve USDT in Binance Wallet…"
-              : submitting
+              : submitting || txStatus === "pending"
               ? "Confirm in Binance Wallet…"
+              : txStatus === "confirmed" && createdDropHref
+              ? "Drop created"
               : !wallet
               ? "Connect Binance Wallet above to create"
               : kind === "raffle"
@@ -1239,9 +1330,12 @@ export default function CreatePage() {
 
           {txHash && (
             <div className={txStatus === "reverted" ? "notice notice-error" : "notice"}>
-              {txStatus === "pending" && "Waiting for confirmation: "}
+              {txStatus === "pending" && !checkingTx && "Waiting for confirmation: "}
+              {checkingTx && "Checking confirmation: "}
+              {txStatus === "timeout" && !checkingTx && "Still confirming: "}
               {txStatus === "confirmed" && "Drop created: "}
               {txStatus === "reverted" && "Transaction failed: "}
+              {txStatus === "idle" && "Last transaction: "}
               <a
                 href={explorerTxUrl(txHash)}
                 target="_blank"
@@ -1250,6 +1344,23 @@ export default function CreatePage() {
               >
                 {shortAddress(txHash)}
               </a>
+              {txStatus === "timeout" && !checkingTx && (
+                <>
+                  {" — this can take a little longer. Don’t send another transaction. "}
+                  <button
+                    type="button"
+                    className="text-btn-link"
+                    onClick={() => void handleRecheckTx()}
+                  >
+                    Check status
+                  </button>
+                </>
+              )}
+              {txStatus === "idle" && txHash && !createdDropHref && (
+                <>
+                  {" — USDT approved. Click above to finish creating the drop."}
+                </>
+              )}
               {createdDropHref && (
                 <>
                   {" · "}

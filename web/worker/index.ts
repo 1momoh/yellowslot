@@ -2265,7 +2265,7 @@ ${activeExecutionSection}
 ## 6. Draw my raffle (creator flow)
 After a raffle ends (or hits the 10,000-entrant cap) with at least one entrant, the creator draws the winners. This is two transactions: \`closeAndCommit(id)\` then \`draw(id)\`.
 
-**7-day creator window:** Only the raffle creator can call \`closeAndCommit(id)\` and \`draw(id)\` until \`endTime + 7 days\` (\`creatorDrawDeadline(id)\`). After that (\`publicDrawOpen(id) == true\`), anyone — including the YellowSlot fallback keeper — can call them so entrants are never stuck. Drawing is unpaid (gas only). There is no fee to draw. The agent's own wallet is the sender; do not ask the user to paste an address.
+**7-day creator window:** Only the raffle creator can call \`closeAndCommit(id)\` and \`draw(id)\` until \`endTime + 7 days\` (\`creatorDrawDeadline(id)\`). After that (\`publicDrawOpen(id) == true\`), anyone — including the YellowSlot fallback keeper — can call them so entrants are never stuck. Drawing is unpaid (gas only). There is no fee to draw. The agent's own wallet is the sender; do not ask the user to paste an address. During that 7-day window, a creator who has already seen the outcome could skip the draw and recommit for a new seed; they can never take the prize, and after 7 days anyone can draw.
 
 Do these steps in order, one transaction at a time. For each step: run \`baw contract-call preview\`, show parsedTx, simulationResult, and risks, and only run \`baw contract-call execute --requestId <REQUEST_ID> --json\` after explicit user confirmation. Never skip the preview.
 

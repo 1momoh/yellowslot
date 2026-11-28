@@ -98,6 +98,11 @@ export default function AboutPage() {
               stuck.
             </p>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+              During that 7-day window, a creator who has already seen the outcome could skip the
+              draw and recommit for a new seed. They can never take the prize, and after 7 days
+              anyone can draw.
+            </p>
+            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
               <strong>Three future blocks:</strong> Locking in the draw commits to 3 consecutive
               future BNB Chain blocks (20 blocks ahead, ~9 seconds). Once those blocks finalize
               (from <code>targetBlock + 6</code>), the draw derives a seed from those 3 hashes plus
