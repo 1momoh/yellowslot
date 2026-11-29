@@ -9,6 +9,7 @@ import {
   buildDrawRaffleAgentPrompt,
   buildRefundEmptyBaw,
   FROM_HINT,
+  expectedAction,
 } from "@/lib/baw";
 import { formatUtcDate, shortAddress } from "@/lib/format";
 import { CopyBlock } from "@/components/CopyBlock";
@@ -151,7 +152,11 @@ export function DrawWinnersPanel({
         )}
         {refund ? (
           <>
-            <CopyBlock label="Refund prompt for your AI agent" content={refund.agentPrompt} />
+            <CopyBlock
+              label="Refund prompt for your AI agent"
+              hint={`Preview check: parsedTx action should be ${expectedAction(refund.calldata)} (refundEmpty).`}
+              content={refund.agentPrompt}
+            />
             <CopyBlock
               label="1. Refund prize — preview refundEmpty"
               hint={`Show the preview to the user. Wait for an explicit yes before step 2. ${FROM_HINT}`}
@@ -164,7 +169,11 @@ export function DrawWinnersPanel({
           </>
         ) : (
           <>
-        <CopyBlock label="Prompt for your AI agent" content={prompt} />
+        <CopyBlock
+          label="Prompt for your AI agent"
+          hint={`Preview check: parsedTx action should be ${expectedAction(commit.calldata)} (closeAndCommit), then ${expectedAction(draw.calldata)} (draw).`}
+          content={prompt}
+        />
         <details className="tech-details">
           <summary>baw commands (preview, then execute)</summary>
           <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>

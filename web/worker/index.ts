@@ -1131,6 +1131,8 @@ async function handleApiDrops(
                 bawExecute: baw.executeCmd,
                 tx: baw.rawTx,
                 calldata: baw.calldata,
+                expectedAction: baw.calldata.slice(0, 10),
+                agentPrompt: baw.agentPrompt,
                 valueWei: baw.valueWei,
               }
             : {}),
@@ -1218,6 +1220,8 @@ async function handleApiDrops(
                     }
                   : null,
                 calldata: baw.calldata,
+                expectedAction: baw.calldata.slice(0, 10),
+                agentPrompt: baw.agentPrompt,
                 valueWei: baw.valueWei,
               }
             : {}),
@@ -2236,6 +2240,11 @@ YellowSlot is an independent project and is not affiliated with or endorsed by B
 - Owner permissions & safety: ${origin}/about
 - baw CLI runnable on this deployment: ${ACTIVE_CHAIN.bawSupported ? "yes (BSC mainnet chain 56)" : "no (testnet preview; baw CLI is BSC mainnet only)"}
 
+## Calldata rule (mandatory)
+- Always pass the ready-made \`calldata\` / \`tx.data\` from \`GET ${origin}/api/drops\`, or the \`--inputData\` in the command copied from the YellowSlot page, **verbatim** as \`--inputData\`.
+- **Never compute function selectors or ABI-encode calldata yourself**, and never rebuild, re-encode, trim, or re-case it. A wrong selector makes the preview simulation revert (for example \`351805\`).
+- Sanity check: the first 4 bytes of \`--inputData\` must equal the preview's \`parsedTx\` action (each drop in \`/api/drops\` also returns \`expectedAction\`). enterRaffle is \`0x2e519f90\`; if your preview shows anything else, stop and re-copy.
+
 ## 1. List live drops
 \`\`\`
 GET ${origin}/api/drops
@@ -2373,12 +2382,16 @@ YellowSlot is an independent project and is not affiliated with or endorsed by B
 
 ${bawSection}
 
+Reference selectors, for checking the preview's parsedTx action only. Do not use these to build calldata; always use the exact \`calldata\` / \`tx.data\` from /api/drops or the page command.
 - enterRaffle(uint256 id): selector 0x2e519f90, value 0
 - claimSlot(uint256 id): selector 0x8ffe969a, value <price_in_wei> for native BNB slots (0 for free or ERC-20 slots after exact-price approve)
+- closeAndCommit(uint256 id): 0x87fab668; draw(uint256 id): 0x3b304147; refundEmpty(uint256 id): 0x22ab230f; withdraw(address token): 0x51cff8d9
+- createRaffle(address,uint256,uint64,uint32,bytes32): 0xaf463482; createSlotDrop(address,uint256,uint32,uint64,bytes32): 0xe57e875e; ERC-20 approve(address,uint256): 0x095ea7b3
 
 ## Common baw error codes
 - 351801 / 351802: Developer Mode is off or expired. Binance App, Agentic Wallet, Settings, Developer Mode, accept the warning, approve. It lasts 7 days.
 - 351803: Blocked by risk control: <blockReason>. Nothing was sent, do not retry.
+- 351805: Preview simulation reverted. If you built the calldata yourself, that is the likely cause: re-run preview with the exact \`calldata\` from /api/drops or the page command.
 - 351804: Balance is above the Developer Mode cap, so it was switched off. Bring the balance under the cap and re-enable.
 - NOT_LOGGED_IN (10003000): Wallet not signed in. Run baw auth signin, then baw auth verify.
 - 351818: Wallet confirmation was rejected. Approve in the Binance App when requireConfirmation=true.

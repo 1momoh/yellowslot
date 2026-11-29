@@ -12,6 +12,7 @@ import {
   buildEnterRaffleBaw,
   TESTNET_BAW_NOTICE,
   FROM_HINT,
+  expectedAction,
 } from "@/lib/baw";
 import { checkAgentEligibility, type AgentEligibility } from "@/lib/chain";
 import type { DropDisplayStatus } from "@/lib/dropStatus";
@@ -754,6 +755,15 @@ export function CommandPanel({
                   >
                     <code>{bundle.agentPrompt}</code>
                   </pre>
+                )}
+                {!paidRulesBlocked && bundle.bawSupported && (
+                  <p className="muted mono" style={{ margin: 0, fontSize: 12 }}>
+                    Preview check: parsedTx action should be{" "}
+                    {bundle.approveStep
+                      ? `${expectedAction(bundle.approveStep.calldata)} (approve), then ${expectedAction(bundle.calldata)} (${kind === "raffle" ? "enterRaffle" : "claimSlot"})`
+                      : `${expectedAction(bundle.calldata)} (${kind === "raffle" ? "enterRaffle" : "claimSlot"})`}
+                    . If it shows anything else, don&apos;t confirm.
+                  </p>
                 )}
                 <button
                   type="button"

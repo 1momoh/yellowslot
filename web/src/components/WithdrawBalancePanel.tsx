@@ -5,7 +5,7 @@ import { getAddress, isAddress, type Address } from "viem";
 import { ACTIVE_CHAIN, explorerTxUrl, tokenSymbol } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
 import { fetchUserCredits, type TokenCreditBalance } from "@/lib/chain";
-import { buildWithdrawBaw, TESTNET_BAW_NOTICE, FROM_HINT } from "@/lib/baw";
+import { buildWithdrawBaw, TESTNET_BAW_NOTICE, FROM_HINT, expectedAction } from "@/lib/baw";
 import { formatTokenAmount, shortAddress } from "@/lib/format";
 import { getPublicClient } from "@/lib/client";
 import { makeWalletClient } from "@/lib/wallet";
@@ -250,7 +250,11 @@ export function WithdrawBalancePanel({
                 <summary>CLI preview &amp; execute ({sym})</summary>
                 <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 10 }}>
                   {!bundle.bawSupported && <div className="notice">{TESTNET_BAW_NOTICE}</div>}
-                  <CopyBlock label="Agent prompt" content={bundle.agentPrompt} />
+                  <CopyBlock
+                    label="Agent prompt"
+                    hint={`Preview check: parsedTx action should be ${expectedAction(bundle.calldata)} (withdraw).`}
+                    content={bundle.agentPrompt}
+                  />
                   {bundle.bawSupported && bundle.previewCmd && bundle.executeCmd ? (
                     <>
                       <CopyBlock hint={FROM_HINT} label="1. Preview withdraw" content={bundle.previewCmd} />

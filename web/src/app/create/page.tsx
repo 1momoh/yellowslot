@@ -37,6 +37,7 @@ import {
   TESTNET_BAW_NOTICE,
   type BawCommandBundle,
   FROM_HINT,
+  expectedAction,
 } from "@/lib/baw";
 import {
   formatTokenAmount,
@@ -1435,7 +1436,19 @@ export default function CreatePage() {
                   <div className="notice">{TESTNET_BAW_NOTICE}</div>
                 )}
 
-                <CopyBlock label="Agent prompt" content={prepared.bundle.agentPrompt} />
+                <CopyBlock
+                  label="Agent prompt"
+                  hint={
+                    prepared.bundle.bawSupported
+                      ? `Preview check: parsedTx action should be ${
+                          prepared.bundle.approveStep
+                            ? `${expectedAction(prepared.bundle.approveStep.calldata)} (approve), then `
+                            : ""
+                        }${expectedAction(prepared.bundle.calldata)} (${prepared.kind === "raffle" ? "createRaffle" : "createSlotDrop"}).`
+                      : undefined
+                  }
+                  content={prepared.bundle.agentPrompt}
+                />
                 <CopyBlock
                   label={`Calldata (${prepared.kind === "raffle" ? "createRaffle" : "createSlotDrop"})`}
                   hint={`${prepared.bundle.calldata.slice(0, 10)} selector + ${prepared.bundle.calldata.length - 10} hex characters`}
