@@ -437,6 +437,46 @@ export function buildDrawBaw(
   };
 }
 
+export function buildRefundEmptyBaw(
+  raffleId: bigint,
+  fromAddress?: string,
+  chain: ChainConfig = ACTIVE_CHAIN
+): BawCommandBundle {
+  const from = sanitizeFromAddress(fromAddress);
+  const bawSupported = isBawLive(chain);
+  const calldata = encodeFunctionData({
+    abi: YELLOW_SLOT_ABI,
+    functionName: "refundEmpty",
+    args: [raffleId],
+  });
+  const valueWei = "0";
+  const executeCmd = `baw contract-call execute --requestId <REQUEST_ID> --json`;
+  const bawTo = bawSupported ? chain.yellowSlotAddress : "<YELLOWSLOT_MAINNET>";
+  const illustrativePreviewCmd = `baw contract-call preview --binanceChainId ${chain.bawChainId} --from ${from} --to ${bawTo} --value ${valueWei} --inputData ${calldata} --json`;
+  const id = raffleId.toString();
+
+  const agentPrompt = bawSupported
+    ? `On BSC mainnet chain ${chain.bawChainId}, call refundEmpty(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from my Agent ID wallet. Nobody entered, so this returns the full prize to the creator; anyone can send it. First run baw contract-call preview, show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+    : `Refund empty YellowSlot raffle #${id} on BNB Smart Chain Testnet (chain ${chain.chainId}): call refundEmpty(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from my wallet ${from}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
+
+  return {
+    bawSupported,
+    calldata,
+    valueWei,
+    previewCmd: bawSupported ? illustrativePreviewCmd : null,
+    executeCmd: bawSupported ? executeCmd : null,
+    illustrativePreviewCmd,
+    illustrativeExecuteCmd: executeCmd,
+    agentPrompt,
+    rawTx: {
+      chainId: chain.chainId,
+      to: chain.yellowSlotAddress,
+      data: calldata,
+      value: valueWei,
+    },
+  };
+}
+
 export function buildDrawRaffleAgentPrompt(
   raffleId: bigint,
   chain: ChainConfig = ACTIVE_CHAIN
@@ -446,7 +486,7 @@ export function buildDrawRaffleAgentPrompt(
   if (isBawLive(chain)) {
     return [
       `Draw my YellowSlot raffle #${id} on BSC mainnet (chain ${chain.bawChainId}).`,
-      `The contract is ${addr}. Use my Agent ID wallet — the one that created the raffle. You do not need me to paste an address; my wallet is the sender.`,
+      `The contract is ${addr}. Use my Agent ID wallet (the one that created the raffle). You do not need me to paste an address; my wallet is the sender.`,
       ``,
       `7-day creator window: only the raffle creator can lock in the draw and pick winners for 7 days after the raffle closes. After that, anyone can, so entrants are not stuck.`,
       ``,

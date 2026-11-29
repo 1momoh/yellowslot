@@ -48,7 +48,7 @@ import { makeWalletClient } from "@/lib/wallet";
 import { getPublicClient } from "@/lib/client";
 import { WalletBar, type ConnectedWalletState } from "@/components/WalletBar";
 import { WithdrawBalancePanel } from "@/components/WithdrawBalancePanel";
-import { CopyBlock, copyTextToClipboard } from "@/components/CopyBlock";
+import { CopyBlock, copyPendingTextToClipboard, copyTextToClipboard } from "@/components/CopyBlock";
 import { ErrorNotice } from "@/components/ErrorNotice";
 
 type DropKind = "raffle" | "slot";
@@ -800,14 +800,18 @@ export default function CreatePage() {
 
   async function handleCopyCreateCommand() {
     if (commandHasNoAgentId) return;
-    const cmd =
+    const ready =
       prepared &&
       prepared.snapshotKey === formSnapshotKey &&
       prepared.endTime > Math.floor(Date.now() / 1000) + 600
         ? prepared
-        : await publishAndBuildCommand();
-    if (!cmd) return;
-    const ok = await copyTextToClipboard(cmd.bundle.agentPrompt);
+        : null;
+    // Start the copy inside the tap so phones keep clipboard permission across the network call.
+    const ok = ready
+      ? await copyTextToClipboard(ready.bundle.agentPrompt)
+      : await copyPendingTextToClipboard(
+          publishAndBuildCommand().then((cmd) => cmd?.bundle.agentPrompt ?? null)
+        );
     setCopyFeedback(ok ? "copied" : "failed");
     window.setTimeout(() => setCopyFeedback("idle"), 2800);
   }
@@ -1431,6 +1435,12 @@ export default function CreatePage() {
                 )}
 
                 <CopyBlock label="Agent prompt" content={prepared.bundle.agentPrompt} />
+                <CopyBlock
+                  label={`Calldata (${prepared.kind === "raffle" ? "createRaffle" : "createSlotDrop"})`}
+                  hint={`${prepared.bundle.calldata.slice(0, 10)} selector + ${prepared.bundle.calldata.length - 10} hex characters`}
+                  content={prepared.bundle.calldata}
+                />
+                <CopyBlock label="Terms hash" content={prepared.termsHash} />
 
                 {!prepared.bundle.bawSupported ? (
                   <>

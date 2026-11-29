@@ -1204,7 +1204,11 @@ summary:focus-visible,
   line-height: 1.55;
   color: var(--paper);
   white-space: pre-wrap;
+  word-break: break-all;
   overflow-wrap: anywhere;
+  hyphens: none;
+  -webkit-user-select: all;
+  user-select: all;
   max-height: 220px;
   overflow-y: auto;
 }
@@ -1525,7 +1529,13 @@ summary:focus-visible,
   font-size: 12px;
   line-height: 1.55;
   color: var(--paper);
-  white-space: pre;
+  /* Wrap long hex anywhere without inserting characters; copy always uses the Copy button. */
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  hyphens: none;
+  -webkit-user-select: all;
+  user-select: all;
 }
 
 /* Inputs */

@@ -7,6 +7,7 @@ import {
   buildCloseAndCommitBaw,
   buildDrawBaw,
   buildDrawRaffleAgentPrompt,
+  buildRefundEmptyBaw,
 } from "@/lib/baw";
 import { formatUtcDate, shortAddress } from "@/lib/format";
 import { CopyBlock } from "@/components/CopyBlock";
@@ -62,6 +63,8 @@ export function DrawWinnersPanel({
   const commitPreview = commit.previewCmd ?? commit.illustrativePreviewCmd;
   const drawPreview = draw.previewCmd ?? draw.illustrativePreviewCmd;
   const executeCmd = commit.executeCmd ?? commit.illustrativeExecuteCmd;
+  const isRefund = primaryAction?.fn === "refundEmpty";
+  const refund = isRefund ? buildRefundEmptyBaw(raffleId, undefined, ACTIVE_CHAIN) : null;
 
   const windowLabel = formatUtcDate(creatorDrawDeadline);
   const graceNote = publicDrawOpen
@@ -145,6 +148,21 @@ export function DrawWinnersPanel({
             {TESTNET_BAW_NOTICE}
           </p>
         )}
+        {refund ? (
+          <>
+            <CopyBlock label="Refund prompt for your AI agent" content={refund.agentPrompt} />
+            <CopyBlock
+              label="1. Refund prize — preview refundEmpty"
+              hint="Show the preview to the user. Wait for an explicit yes before step 2."
+              content={refund.previewCmd ?? refund.illustrativePreviewCmd}
+            />
+            <CopyBlock
+              label="2. After confirmation — execute"
+              content={refund.executeCmd ?? refund.illustrativeExecuteCmd}
+            />
+          </>
+        ) : (
+          <>
         <CopyBlock label="Prompt for your AI agent" content={prompt} />
         <details className="tech-details">
           <summary>baw commands (preview, then execute)</summary>
@@ -168,6 +186,8 @@ export function DrawWinnersPanel({
             <CopyBlock label="4. After confirmation — execute" content={executeCmd} />
           </div>
         </details>
+          </>
+        )}
       </div>
     </section>
   );
