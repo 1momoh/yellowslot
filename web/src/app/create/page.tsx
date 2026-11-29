@@ -36,6 +36,7 @@ import {
   buildCreateSlotDropBaw,
   TESTNET_BAW_NOTICE,
   type BawCommandBundle,
+  FROM_HINT,
 } from "@/lib/baw";
 import {
   formatTokenAmount,
@@ -1449,12 +1450,12 @@ export default function CreatePage() {
                       content={rawPayloadJson}
                     />
                     {prepared.bundle.approveStep && (
-                      <CopyBlock
+                      <CopyBlock hint={FROM_HINT}
                         label="Example: 1a. Preview exact-amount approve (Mainnet format)"
                         content={prepared.bundle.approveStep.illustrativePreviewCmd}
                       />
                     )}
-                    <CopyBlock
+                    <CopyBlock hint={FROM_HINT}
                       label="Example: Preview create (Mainnet format)"
                       content={prepared.bundle.illustrativePreviewCmd}
                     />
@@ -1468,7 +1469,7 @@ export default function CreatePage() {
                     {prepared.bundle.approveStep?.previewCmd &&
                       prepared.bundle.approveStep?.executeCmd && (
                         <>
-                          <CopyBlock
+                          <CopyBlock hint={FROM_HINT}
                             label="1a. Preview exact-amount approve"
                             content={prepared.bundle.approveStep.previewCmd}
                           />
@@ -1480,7 +1481,7 @@ export default function CreatePage() {
                       )}
                     {prepared.bundle.previewCmd && prepared.bundle.executeCmd && (
                       <>
-                        <CopyBlock label="1. Preview create" content={prepared.bundle.previewCmd} />
+                        <CopyBlock hint={FROM_HINT} label="1. Preview create" content={prepared.bundle.previewCmd} />
                         <CopyBlock
                           label="2. Execute create (after confirmation)"
                           content={prepared.bundle.executeCmd}

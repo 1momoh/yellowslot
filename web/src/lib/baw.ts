@@ -45,12 +45,16 @@ export interface BawCommandBundle {
  * Synchronously validates and checksums a sender address.
  * Never interpolates arbitrary or malformed input into shell commands.
  */
+/** Placeholder the agent replaces with its own wallet address; the user never pastes one. */
+export const AGENT_WALLET_PLACEHOLDER = "<YOUR_AGENT_WALLET>";
+export const FROM_HINT = "Your agent puts its own wallet address after --from. You don't paste anything.";
+
 export function sanitizeFromAddress(fromAddress?: string): string {
   const trimmed = fromAddress?.trim() ?? "";
   if (trimmed && isAddress(trimmed)) {
     return getAddress(trimmed);
   }
-  return "<AGENT_WALLET>";
+  return AGENT_WALLET_PLACEHOLDER;
 }
 
 function isBawLive(chain: ChainConfig): boolean {
@@ -122,8 +126,8 @@ export function buildEnterRaffleBaw(
   const illustrativePreviewCmd = `baw contract-call preview --binanceChainId ${chain.bawChainId} --from ${from} --to ${bawTo} --value ${valueWei} --inputData ${calldata} --json`;
 
   const agentPrompt = bawSupported
-    ? `On BSC mainnet chain ${chain.bawChainId}, call enterRaffle(uint256 id = ${raffleId.toString()}) on ${chain.yellowSlotAddress} with value 0 from my Agent ID wallet ${from}. First run baw contract-call preview, show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
-    : `Enter YellowSlot raffle #${raffleId.toString()} on BNB Smart Chain Testnet (chain ${chain.chainId}): call enterRaffle(uint256 id = ${raffleId.toString()}) on ${chain.yellowSlotAddress} with value 0 from my wallet ${from}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
+    ? `On BSC mainnet chain ${chain.bawChainId}, call enterRaffle(uint256 id = ${raffleId.toString()}) on ${chain.yellowSlotAddress} with value 0 from your own Binance Agent ID wallet (use the wallet you control; don't ask me for an address). First run baw contract-call preview (set --from to your own wallet address), show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+    : `Enter YellowSlot raffle #${raffleId.toString()} on BNB Smart Chain Testnet (chain ${chain.chainId}): call enterRaffle(uint256 id = ${raffleId.toString()}) on ${chain.yellowSlotAddress} with value 0 from your own wallet (use the wallet you control; don't ask me for an address). On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
 
   return {
     bawSupported,
@@ -173,11 +177,11 @@ export function buildClaimSlotBaw(
 
   const agentPrompt = bawSupported
     ? isPaidToken
-      ? `On BSC mainnet chain ${chain.bawChainId}, first check ERC-20 allowance for ${payToken} to ${chain.yellowSlotAddress}. If below ${priceWei.toString()} raw units, approve ONLY the exact price (${priceWei.toString()} raw units, never unlimited) and wait for confirmation before previewing claimSlot(${slotId.toString()}) on ${chain.yellowSlotAddress} with value 0 from my Agent ID wallet ${from}. For each step, run baw contract-call preview first, show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
-      : `On BSC mainnet chain ${chain.bawChainId}, call claimSlot(uint256 id = ${slotId.toString()}) on ${chain.yellowSlotAddress} with value ${valueWei} from my Agent ID wallet ${from}. First run baw contract-call preview, show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+      ? `On BSC mainnet chain ${chain.bawChainId}, first check ERC-20 allowance for ${payToken} to ${chain.yellowSlotAddress}. If below ${priceWei.toString()} raw units, approve ONLY the exact price (${priceWei.toString()} raw units, never unlimited) and wait for confirmation before previewing claimSlot(${slotId.toString()}) on ${chain.yellowSlotAddress} with value 0 from your own Binance Agent ID wallet (use the wallet you control; don't ask me for an address). For each step, run baw contract-call preview first, show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+      : `On BSC mainnet chain ${chain.bawChainId}, call claimSlot(uint256 id = ${slotId.toString()}) on ${chain.yellowSlotAddress} with value ${valueWei} from your own Binance Agent ID wallet (use the wallet you control; don't ask me for an address). First run baw contract-call preview (set --from to your own wallet address), show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
     : isPaidToken
-    ? `Claim a spot in YellowSlot drop #${slotId.toString()} on BNB Smart Chain Testnet (chain ${chain.chainId}) from my wallet ${from}. First check ERC-20 allowance of ${payToken} for ${chain.yellowSlotAddress}; if below ${priceWei.toString()} raw units, call approve(address spender = ${chain.yellowSlotAddress}, uint256 amount = ${priceWei.toString()}) on ${payToken} (exact price only, never unlimited) with value 0 and wait for confirmation, then call claimSlot(uint256 id = ${slotId.toString()}) on ${chain.yellowSlotAddress} with value 0. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me each transaction's network, destination, amount, and estimated gas fee, then wait for my explicit approval before each send.`
-    : `Claim a spot in YellowSlot drop #${slotId.toString()} on BNB Smart Chain Testnet (chain ${chain.chainId}): call claimSlot(uint256 id = ${slotId.toString()}) on ${chain.yellowSlotAddress} with value ${valueWei} wei from my wallet ${from}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, amount, and estimated gas fee, then wait for my explicit approval before sending.`;
+    ? `Claim a spot in YellowSlot drop #${slotId.toString()} on BNB Smart Chain Testnet (chain ${chain.chainId}) from your own wallet (use the wallet you control; don't ask me for an address). First check ERC-20 allowance of ${payToken} for ${chain.yellowSlotAddress}; if below ${priceWei.toString()} raw units, call approve(address spender = ${chain.yellowSlotAddress}, uint256 amount = ${priceWei.toString()}) on ${payToken} (exact price only, never unlimited) with value 0 and wait for confirmation, then call claimSlot(uint256 id = ${slotId.toString()}) on ${chain.yellowSlotAddress} with value 0. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me each transaction's network, destination, amount, and estimated gas fee, then wait for my explicit approval before each send.`
+    : `Claim a spot in YellowSlot drop #${slotId.toString()} on BNB Smart Chain Testnet (chain ${chain.chainId}): call claimSlot(uint256 id = ${slotId.toString()}) on ${chain.yellowSlotAddress} with value ${valueWei} wei from your own wallet (use the wallet you control; don't ask me for an address). On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, amount, and estimated gas fee, then wait for my explicit approval before sending.`;
 
   return {
     bawSupported,
@@ -240,11 +244,11 @@ export function buildCreateRaffleBaw(input: {
 
   const agentPrompt = bawSupported
     ? isNative
-      ? `On BSC mainnet chain ${chain.bawChainId}, call createRaffle (${winnersLabel}) on ${chain.yellowSlotAddress} from my Agent ID wallet ${from} with value ${valueWei} wei (prize ${input.prizeAmountWei.toString()} wei, no fee to draw) and calldata ${calldata}. Terms hash: ${input.termsHash}. First run baw contract-call preview, show me parsedTx, simulationResult, value, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
-      : `On BSC mainnet chain ${chain.bawChainId}, create an ERC-20 prize raffle (${winnersLabel}) on ${chain.yellowSlotAddress} from my Agent ID wallet ${from}. Step 1: check ERC-20 allowance of ${input.prizeToken} for ${chain.yellowSlotAddress}; if below ${input.prizeAmountWei.toString()} raw units, approve ONLY the exact prize amount (${input.prizeAmountWei.toString()} raw units, never unlimited) using baw contract-call preview, show me the preview, wait for my explicit confirmation, then execute and wait for on-chain confirmation. Step 2: call createRaffle on ${chain.yellowSlotAddress} with value 0 and calldata ${calldata} (termsHash ${input.termsHash}) using baw contract-call preview first, show me the preview, and only execute after I explicitly confirm.`
+      ? `On BSC mainnet chain ${chain.bawChainId}, call createRaffle (${winnersLabel}) on ${chain.yellowSlotAddress} from your own Binance Agent ID wallet (use the wallet you control; don't ask me for an address) with value ${valueWei} wei (prize ${input.prizeAmountWei.toString()} wei, no fee to draw) and calldata ${calldata}. Terms hash: ${input.termsHash}. First run baw contract-call preview (set --from to your own wallet address), show me parsedTx, simulationResult, value, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+      : `On BSC mainnet chain ${chain.bawChainId}, create an ERC-20 prize raffle (${winnersLabel}) on ${chain.yellowSlotAddress} from your own Binance Agent ID wallet (use the wallet you control; don't ask me for an address). Step 1: check ERC-20 allowance of ${input.prizeToken} for ${chain.yellowSlotAddress}; if below ${input.prizeAmountWei.toString()} raw units, approve ONLY the exact prize amount (${input.prizeAmountWei.toString()} raw units, never unlimited) using baw contract-call preview (set --from to your own wallet address), show me the preview, wait for my explicit confirmation, then execute and wait for on-chain confirmation. Step 2: call createRaffle on ${chain.yellowSlotAddress} with value 0 and calldata ${calldata} (termsHash ${input.termsHash}) using baw contract-call preview first (set --from to your own wallet address), show me the preview, and only execute after I explicitly confirm.`
     : isNative
-    ? `Create a YellowSlot raffle (${winnersLabel}) on BNB Smart Chain Testnet (chain ${chain.chainId}) from my wallet ${from}: call createRaffle on ${chain.yellowSlotAddress} with value ${valueWei} wei and calldata ${calldata}. Terms hash: ${input.termsHash}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, total value, and estimated gas fee, then wait for my explicit approval before sending.`
-    : `Create a YellowSlot ERC-20 raffle (${winnersLabel}) on BNB Smart Chain Testnet (chain ${chain.chainId}) from my wallet ${from}. Step 1: approve ONLY the exact prize amount (${input.prizeAmountWei.toString()} raw units, never unlimited) on ${input.prizeToken} for spender ${chain.yellowSlotAddress} (value 0) and wait for confirmation. Step 2: call createRaffle on ${chain.yellowSlotAddress} with value 0 and calldata ${calldata} (termsHash ${input.termsHash}). On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me each transaction's network, destination, amount, and estimated gas fee, then wait for my explicit approval before each send.`;
+    ? `Create a YellowSlot raffle (${winnersLabel}) on BNB Smart Chain Testnet (chain ${chain.chainId}) from your own wallet (use the wallet you control; don't ask me for an address): call createRaffle on ${chain.yellowSlotAddress} with value ${valueWei} wei and calldata ${calldata}. Terms hash: ${input.termsHash}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, total value, and estimated gas fee, then wait for my explicit approval before sending.`
+    : `Create a YellowSlot ERC-20 raffle (${winnersLabel}) on BNB Smart Chain Testnet (chain ${chain.chainId}) from your own wallet (use the wallet you control; don't ask me for an address). Step 1: approve ONLY the exact prize amount (${input.prizeAmountWei.toString()} raw units, never unlimited) on ${input.prizeToken} for spender ${chain.yellowSlotAddress} (value 0) and wait for confirmation. Step 2: call createRaffle on ${chain.yellowSlotAddress} with value 0 and calldata ${calldata} (termsHash ${input.termsHash}). On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me each transaction's network, destination, amount, and estimated gas fee, then wait for my explicit approval before each send.`;
 
   return {
     bawSupported,
@@ -297,8 +301,8 @@ export function buildCreateSlotDropBaw(input: {
   const illustrativePreviewCmd = `baw contract-call preview --binanceChainId ${chain.bawChainId} --from ${from} --to ${bawTo} --value ${valueWei} --inputData ${calldata} --json`;
 
   const agentPrompt = bawSupported
-    ? `On BSC mainnet chain ${chain.bawChainId}, call createSlotDrop on ${chain.yellowSlotAddress} from my Agent ID wallet ${from} with value 0 and calldata ${calldata}. Terms hash: ${input.termsHash}. First run baw contract-call preview, show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
-    : `Create a YellowSlot spot drop on BNB Smart Chain Testnet (chain ${chain.chainId}) from my wallet ${from}: call createSlotDrop on ${chain.yellowSlotAddress} with value 0 and calldata ${calldata}. Terms hash: ${input.termsHash}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
+    ? `On BSC mainnet chain ${chain.bawChainId}, call createSlotDrop on ${chain.yellowSlotAddress} from your own Binance Agent ID wallet (use the wallet you control; don't ask me for an address) with value 0 and calldata ${calldata}. Terms hash: ${input.termsHash}. First run baw contract-call preview (set --from to your own wallet address), show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+    : `Create a YellowSlot spot drop on BNB Smart Chain Testnet (chain ${chain.chainId}) from your own wallet (use the wallet you control; don't ask me for an address): call createSlotDrop on ${chain.yellowSlotAddress} with value 0 and calldata ${calldata}. Terms hash: ${input.termsHash}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
 
   return {
     bawSupported,
@@ -336,8 +340,8 @@ export function buildWithdrawBaw(
   const illustrativePreviewCmd = `baw contract-call preview --binanceChainId ${chain.bawChainId} --from ${from} --to ${bawTo} --value ${valueWei} --inputData ${calldata} --json`;
 
   const agentPrompt = bawSupported
-    ? `On BSC mainnet chain ${chain.bawChainId}, call withdraw(address token = ${token}) on ${chain.yellowSlotAddress} with value 0 from my Agent ID wallet ${from}. First run baw contract-call preview, show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
-    : `Withdraw credited balance on BNB Smart Chain Testnet (chain ${chain.chainId}): call withdraw(address token = ${token}) on ${chain.yellowSlotAddress} with value 0 from my wallet ${from}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
+    ? `On BSC mainnet chain ${chain.bawChainId}, call withdraw(address token = ${token}) on ${chain.yellowSlotAddress} with value 0 from your own Binance Agent ID wallet (use the wallet you control; don't ask me for an address). First run baw contract-call preview (set --from to your own wallet address), show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+    : `Withdraw credited balance on BNB Smart Chain Testnet (chain ${chain.chainId}): call withdraw(address token = ${token}) on ${chain.yellowSlotAddress} with value 0 from your own wallet (use the wallet you control; don't ask me for an address). On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
 
   return {
     bawSupported,
@@ -376,8 +380,8 @@ export function buildCloseAndCommitBaw(
   const id = raffleId.toString();
 
   const agentPrompt = bawSupported
-    ? `On BSC mainnet chain ${chain.bawChainId}, call closeAndCommit(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from my Agent ID wallet (the raffle creator). First run baw contract-call preview, show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
-    : `Lock in YellowSlot raffle #${id} on BNB Smart Chain Testnet (chain ${chain.chainId}): call closeAndCommit(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from my wallet ${from}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
+    ? `On BSC mainnet chain ${chain.bawChainId}, call closeAndCommit(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from your own Binance Agent ID wallet (the one that created the raffle; don't ask me for an address). First run baw contract-call preview (set --from to your own wallet address), show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+    : `Lock in YellowSlot raffle #${id} on BNB Smart Chain Testnet (chain ${chain.chainId}): call closeAndCommit(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from your own wallet (use the wallet you control; don't ask me for an address). On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
 
   return {
     bawSupported,
@@ -416,8 +420,8 @@ export function buildDrawBaw(
   const id = raffleId.toString();
 
   const agentPrompt = bawSupported
-    ? `On BSC mainnet chain ${chain.bawChainId}, call draw(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from my Agent ID wallet (the raffle creator). First run baw contract-call preview, show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
-    : `Draw YellowSlot raffle #${id} on BNB Smart Chain Testnet (chain ${chain.chainId}): call draw(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from my wallet ${from}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
+    ? `On BSC mainnet chain ${chain.bawChainId}, call draw(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from your own Binance Agent ID wallet (the one that created the raffle; don't ask me for an address). First run baw contract-call preview (set --from to your own wallet address), show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+    : `Draw YellowSlot raffle #${id} on BNB Smart Chain Testnet (chain ${chain.chainId}): call draw(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from your own wallet (use the wallet you control; don't ask me for an address). On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
 
   return {
     bawSupported,
@@ -456,8 +460,8 @@ export function buildRefundEmptyBaw(
   const id = raffleId.toString();
 
   const agentPrompt = bawSupported
-    ? `On BSC mainnet chain ${chain.bawChainId}, call refundEmpty(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from my Agent ID wallet. Nobody entered, so this returns the full prize to the creator; anyone can send it. First run baw contract-call preview, show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
-    : `Refund empty YellowSlot raffle #${id} on BNB Smart Chain Testnet (chain ${chain.chainId}): call refundEmpty(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from my wallet ${from}. On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
+    ? `On BSC mainnet chain ${chain.bawChainId}, call refundEmpty(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from your own Binance Agent ID wallet (use the wallet you control; don't ask me for an address). Nobody entered, so this returns the full prize to the creator; anyone can send it. First run baw contract-call preview (set --from to your own wallet address), show me parsedTx, simulationResult, and any risks, and only run baw contract-call execute --requestId <REQUEST_ID> after I explicitly confirm.`
+    : `Refund empty YellowSlot raffle #${id} on BNB Smart Chain Testnet (chain ${chain.chainId}): call refundEmpty(uint256 id = ${id}) on ${chain.yellowSlotAddress} with value 0 from your own wallet (use the wallet you control; don't ask me for an address). On testnet, use a testnet wallet (the baw CLI supports BSC mainnet only). Show me the network, destination, and estimated gas fee, then wait for my explicit approval before sending.`;
 
   return {
     bawSupported,
@@ -486,7 +490,7 @@ export function buildDrawRaffleAgentPrompt(
   if (isBawLive(chain)) {
     return [
       `Draw my YellowSlot raffle #${id} on BSC mainnet (chain ${chain.bawChainId}).`,
-      `The contract is ${addr}. Use my Agent ID wallet (the one that created the raffle). You do not need me to paste an address; my wallet is the sender.`,
+      `The contract is ${addr}. Use your own Binance Agent ID wallet (the one that created the raffle). Don't ask me for an address; your wallet is the sender.`,
       ``,
       `7-day creator window: only the raffle creator can lock in the draw and pick winners for 7 days after the raffle closes. After that, anyone can, so entrants are not stuck.`,
       ``,

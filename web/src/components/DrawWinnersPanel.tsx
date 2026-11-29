@@ -8,6 +8,7 @@ import {
   buildDrawBaw,
   buildDrawRaffleAgentPrompt,
   buildRefundEmptyBaw,
+  FROM_HINT,
 } from "@/lib/baw";
 import { formatUtcDate, shortAddress } from "@/lib/format";
 import { CopyBlock } from "@/components/CopyBlock";
@@ -153,7 +154,7 @@ export function DrawWinnersPanel({
             <CopyBlock label="Refund prompt for your AI agent" content={refund.agentPrompt} />
             <CopyBlock
               label="1. Refund prize — preview refundEmpty"
-              hint="Show the preview to the user. Wait for an explicit yes before step 2."
+              hint={`Show the preview to the user. Wait for an explicit yes before step 2. ${FROM_HINT}`}
               content={refund.previewCmd ?? refund.illustrativePreviewCmd}
             />
             <CopyBlock
@@ -169,7 +170,7 @@ export function DrawWinnersPanel({
           <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
             <CopyBlock
               label="1. Lock in the draw — preview closeAndCommit"
-              hint="Show the preview to the user. Wait for an explicit yes before step 2."
+              hint={`Show the preview to the user. Wait for an explicit yes before step 2. ${FROM_HINT}`}
               content={commitPreview}
             />
             <CopyBlock label="2. After confirmation — execute" content={executeCmd} />
@@ -180,7 +181,7 @@ export function DrawWinnersPanel({
             </p>
             <CopyBlock
               label="3. Draw winners — preview draw"
-              hint="Show the preview to the user. Wait for an explicit yes before step 4."
+              hint={`Show the preview to the user. Wait for an explicit yes before step 4. ${FROM_HINT}`}
               content={drawPreview}
             />
             <CopyBlock label="4. After confirmation — execute" content={executeCmd} />

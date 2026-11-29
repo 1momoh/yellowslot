@@ -5,7 +5,7 @@ import { getAddress, isAddress, type Address } from "viem";
 import { ACTIVE_CHAIN, explorerTxUrl, tokenSymbol } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
 import { fetchUserCredits, type TokenCreditBalance } from "@/lib/chain";
-import { buildWithdrawBaw, TESTNET_BAW_NOTICE } from "@/lib/baw";
+import { buildWithdrawBaw, TESTNET_BAW_NOTICE, FROM_HINT } from "@/lib/baw";
 import { formatTokenAmount, shortAddress } from "@/lib/format";
 import { getPublicClient } from "@/lib/client";
 import { makeWalletClient } from "@/lib/wallet";
@@ -111,7 +111,7 @@ export function WithdrawBalancePanel({
 
   async function handleCopyCommand(token: Address) {
     if (!targetAccount) return;
-    const bundle = buildWithdrawBaw(token, targetAccount, ACTIVE_CHAIN);
+    const bundle = buildWithdrawBaw(token, undefined, ACTIVE_CHAIN);
     const ok = await copyTextToClipboard(bundle.agentPrompt);
     if (ok) {
       setCopiedToken(token.toLowerCase());
@@ -203,7 +203,7 @@ export function WithdrawBalancePanel({
         {balances.map(({ token, amount }) => {
           const sym = tokenSymbol(token);
           const key = token.toLowerCase();
-          const bundle = buildWithdrawBaw(token, targetAccount, ACTIVE_CHAIN);
+          const bundle = buildWithdrawBaw(token, undefined, ACTIVE_CHAIN);
           const isCopied = copiedToken === key;
           const isBusy = busyToken === key;
 
@@ -253,7 +253,7 @@ export function WithdrawBalancePanel({
                   <CopyBlock label="Agent prompt" content={bundle.agentPrompt} />
                   {bundle.bawSupported && bundle.previewCmd && bundle.executeCmd ? (
                     <>
-                      <CopyBlock label="1. Preview withdraw" content={bundle.previewCmd} />
+                      <CopyBlock hint={FROM_HINT} label="1. Preview withdraw" content={bundle.previewCmd} />
                       <CopyBlock
                         label="2. Execute withdraw (after confirmation)"
                         content={bundle.executeCmd}

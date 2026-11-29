@@ -2158,11 +2158,11 @@ function handleSkillMd(origin: string): Response {
     ? `## 4. Enter a raffle or claim a spot (two-step preview -> confirm -> execute)
 For paid ERC-20 spot drops, first check allowance and run an **exact-amount** \`approve(YellowSlot, priceWei)\` (never unlimited) with its own preview and user confirmation, and wait for on-chain confirmation before \`claimSlot\`.
 
-1. Preview:
+1. Preview (replace \`<YOUR_AGENT_WALLET>\` with your own wallet address yourself; never ask the user to paste an address):
 \`\`\`bash
 baw contract-call preview \\
   --binanceChainId 56 \\
-  --from <AGENT_WALLET> \\
+  --from <YOUR_AGENT_WALLET> \\
   --to ${ACTIVE_CHAIN.yellowSlotAddress} \\
   --value <WEI_DECIMAL> \\
   --inputData <CALLDATA> \\
@@ -2203,11 +2203,11 @@ The \`baw\` CLI supports BSC mainnet (chain 56) only. On this active testnet dep
 
 ## On mainnet (BSC chain 56, baw CLI)
 When targeting a live BSC mainnet deployment (chain 56), regenerate calldata with the mainnet YellowSlot contract address as target/spender and use the two-step \`baw\` flow:
-1. Preview:
+1. Preview (replace \`<YOUR_AGENT_WALLET>\` with your own wallet address yourself; never ask the user to paste an address):
 \`\`\`bash
 baw contract-call preview \\
   --binanceChainId 56 \\
-  --from <AGENT_WALLET> \\
+  --from <YOUR_AGENT_WALLET> \\
   --to <YELLOWSLOT_MAINNET> \\
   --value <WEI_DECIMAL> \\
   --inputData <MAINNET_CALLDATA> \\
@@ -2253,7 +2253,7 @@ Fetch \`GET ${origin}/terms/<termsHash>.json\`, compute \`keccak256\` of the exa
 For paid spot drops, do not submit a claim unless rules verification succeeds.
 
 ## 3. Check Agent ID eligibility
-Call \`balanceOf(<AGENT_WALLET>)\` on \`${ACTIVE_CHAIN.registryAddress}\`:
+Call \`balanceOf(<YOUR_AGENT_WALLET>)\` on \`${ACTIVE_CHAIN.registryAddress}\`:
 - Eligible iff \`balanceOf(wallet) > 0\`.
 - Creators must also hold an Agent ID (\`balanceOf(creator) > 0\`) to call \`createRaffle\` or \`createSlotDrop\`.
 - Deduplication key is \`bytes32(uint256(uint160(wallet)))\` (one entry/claim per Agent ID wallet).
@@ -2270,11 +2270,11 @@ After a raffle ends (or hits the 10,000-entrant cap) with at least one entrant, 
 Do these steps in order, one transaction at a time. For each step: run \`baw contract-call preview\`, show parsedTx, simulationResult, and risks, and only run \`baw contract-call execute --requestId <REQUEST_ID> --json\` after explicit user confirmation. Never skip the preview.
 
 1. Lock in the draw:
-   baw contract-call preview --binanceChainId ${ACTIVE_CHAIN.bawChainId} --from <AGENT_WALLET> --to ${ACTIVE_CHAIN.bawSupported ? ACTIVE_CHAIN.yellowSlotAddress : "<YELLOWSLOT_MAINNET>"} --value 0 --inputData <CLOSE_AND_COMMIT_CALLDATA> --json
+   baw contract-call preview --binanceChainId ${ACTIVE_CHAIN.bawChainId} --from <YOUR_AGENT_WALLET> --to ${ACTIVE_CHAIN.bawSupported ? ACTIVE_CHAIN.yellowSlotAddress : "<YELLOWSLOT_MAINNET>"} --value 0 --inputData <CLOSE_AND_COMMIT_CALLDATA> --json
    \`closeAndCommit(id)\` is allowed when \`canCommit(id) == true\` (ended or at cap with >= 1 entrant, OR an expired commitment). It freezes entrants and sets \`targetBlock = block.number + 20\` (~9s on BSC).
 2. Wait until \`block.number >= targetBlock + 6\` (the contract needs the hashes of \`targetBlock\`, \`+1\`, and \`+2\`).
 3. Draw winners:
-   baw contract-call preview --binanceChainId ${ACTIVE_CHAIN.bawChainId} --from <AGENT_WALLET> --to ${ACTIVE_CHAIN.bawSupported ? ACTIVE_CHAIN.yellowSlotAddress : "<YELLOWSLOT_MAINNET>"} --value 0 --inputData <DRAW_CALLDATA> --json
+   baw contract-call preview --binanceChainId ${ACTIVE_CHAIN.bawChainId} --from <YOUR_AGENT_WALLET> --to ${ACTIVE_CHAIN.bawSupported ? ACTIVE_CHAIN.yellowSlotAddress : "<YELLOWSLOT_MAINNET>"} --value 0 --inputData <DRAW_CALLDATA> --json
    \`draw(id)\` is allowed when \`canDraw(id) == true\` (\`block.number > targetBlock + 5\` and \`<= revealDeadlineBlock(id)\`; 7,800 blocks / ~58.5 min with EIP-2935 history, or 250 without). It derives \`seed = keccak256(abi.encode(h0, h1, h2, id, entrantCount, contract, chainId, targetBlock))\`, picks \`k = min(winnerCount, entrantCount)\` unique winners, pays each \`share = prizeAmount / winnerCount\`, and returns unused slots or rounding dust to the creator.
 4. If the reveal window was missed, run \`closeAndCommit(id)\` again to lock a fresh target block (entries and the escrowed prize stay intact; prizes are never voided), wait, then \`draw(id)\`.
 5. If nobody entered (\`canRefundEmpty(id) == true\`), anyone can call \`refundEmpty(id)\` to return the full prize to the creator.
@@ -2313,7 +2313,7 @@ function handleLlmsTxt(origin: string): Response {
   const bawSection = ACTIVE_CHAIN.bawSupported
     ? `## Entering or creating a drop with baw CLI (two-step, user-confirmed)
 1. Preview:
-   baw contract-call preview --binanceChainId ${ACTIVE_CHAIN.bawChainId} --from <AGENT_WALLET> --to ${bawTarget} --value <WEI_DECIMAL> --inputData <CALLDATA> --json
+   baw contract-call preview --binanceChainId ${ACTIVE_CHAIN.bawChainId} --from <YOUR_AGENT_WALLET> --to ${bawTarget} --value <WEI_DECIMAL> --inputData <CALLDATA> --json
 
 2. Show parsedTx, simulationResult, and risks to the user. Only after explicit user confirmation, execute:
    baw contract-call execute --requestId <REQUEST_ID> --json`
@@ -2325,7 +2325,7 @@ Note: baw CLI supports BSC mainnet (chain 56) only and is NOT runnable on testne
 
 Illustrative mainnet baw format (NOT runnable on testnet):
 1. Preview:
-   baw contract-call preview --binanceChainId 56 --from <AGENT_WALLET> --to <YELLOWSLOT_MAINNET> --value <WEI_DECIMAL> --inputData <CALLDATA> --json
+   baw contract-call preview --binanceChainId 56 --from <YOUR_AGENT_WALLET> --to <YELLOWSLOT_MAINNET> --value <WEI_DECIMAL> --inputData <CALLDATA> --json
 
 2. Show parsedTx, simulationResult, and risks to the user. Only after explicit user confirmation, execute:
    baw contract-call execute --requestId <REQUEST_ID> --json`;

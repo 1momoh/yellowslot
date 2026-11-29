@@ -11,6 +11,7 @@ import {
   buildClaimSlotBaw,
   buildEnterRaffleBaw,
   TESTNET_BAW_NOTICE,
+  FROM_HINT,
 } from "@/lib/baw";
 import { checkAgentEligibility, type AgentEligibility } from "@/lib/chain";
 import type { DropDisplayStatus } from "@/lib/dropStatus";
@@ -101,7 +102,6 @@ export function CommandPanel({
   findEntryNumber?: (address: string) => ExistingEntryMatch | null;
   onSuccessRefresh?: () => Promise<void> | void;
 }) {
-  const [walletInput, setWalletInput] = useState("");
   const [recheckNonce, setRecheckNonce] = useState(0);
 
   // Checked / lookup address eligibility state
@@ -152,8 +152,8 @@ export function CommandPanel({
     }
   }, [copiedPersisted, showCommandWhileCopied]);
 
-  // Checked address: typed lookup input if provided, otherwise connected Binance Wallet
-  const checkedAddress = walletInput.trim() || wallet?.account || "";
+  // Checked address: the connected Binance Wallet (agents use their own wallet; no address input)
+  const checkedAddress = wallet?.account || "";
   const checkedKey = `${ACTIVE_CHAIN.chainId}:${ACTIVE_CHAIN.yellowSlotAddress.toLowerCase()}:${kind}:${dropId.toString()}:${checkedAddress.toLowerCase()}`;
 
   // Signer address: always the connected Binance Wallet (distinct from typed lookup)
@@ -290,8 +290,8 @@ export function CommandPanel({
   const bundle = unsupportedPrice
     ? null
     : kind === "raffle"
-    ? buildEnterRaffleBaw(dropId, checkedAddress, ACTIVE_CHAIN)
-    : buildClaimSlotBaw(dropId, payToken, priceWei, checkedAddress, ACTIVE_CHAIN);
+    ? buildEnterRaffleBaw(dropId, undefined, ACTIVE_CHAIN)
+    : buildClaimSlotBaw(dropId, payToken, priceWei, undefined, ACTIVE_CHAIN);
 
   const rawPayloadJson = bundle
     ? JSON.stringify(
@@ -627,27 +627,8 @@ export function CommandPanel({
         )
       )}
 
-      {/* Single persistent wallet lookup field so closing/reopening never clears input or focus */}
+      {checkedAddress && (
       <div className="field">
-        <label htmlFor="agent-wallet-input" className="field-label">
-          {isOpen ? (
-            <>
-              Agent wallet <span className="muted">(optional)</span>
-            </>
-          ) : (
-            "Check if an agent got in"
-          )}
-        </label>
-        <input
-          id="agent-wallet-input"
-          type="text"
-          className="input input-mono"
-          placeholder={isOpen ? "0x…" : "Paste 0x wallet address"}
-          value={walletInput}
-          onChange={(e) => setWalletInput(e.target.value)}
-          spellCheck={false}
-          autoComplete="off"
-        />
         <EligibilityReadout
           checking={checking}
           checkError={checkError}
@@ -656,6 +637,7 @@ export function CommandPanel({
           isOpen={isOpen}
         />
       </div>
+      )}
 
       {/* STATE 2: CLOSED / PAUSED / NOT ENTERABLE (never show agent entry command; preserve submitted tx status) */}
       {!isOpen ? (
@@ -861,7 +843,7 @@ export function CommandPanel({
                   {bundle.approveStep && (
                     <CopyBlock
                       label="Example: 1a. Preview approve (Mainnet format)"
-                      hint="Example only — baw CLI supports BSC mainnet (56) only"
+                      hint={`Example only — baw CLI supports BSC mainnet (56) only. ${FROM_HINT}`}
                       content={bundle.approveStep.illustrativePreviewCmd}
                     />
                   )}
@@ -871,7 +853,7 @@ export function CommandPanel({
                         ? "Example: 2a. Preview claim (Mainnet format)"
                         : "Example: 1. Preview (Mainnet format)"
                     }
-                    hint="Example only — baw CLI supports BSC mainnet (56) only"
+                    hint={`Example only — baw CLI supports BSC mainnet (56) only. ${FROM_HINT}`}
                     content={bundle.illustrativePreviewCmd}
                   />
                   <CopyBlock
@@ -902,7 +884,7 @@ export function CommandPanel({
                   )}
                   {bundle.previewCmd && bundle.executeCmd && (
                     <>
-                      <CopyBlock label="1. Preview transaction" content={bundle.previewCmd} />
+                      <CopyBlock hint={FROM_HINT} label="1. Preview transaction" content={bundle.previewCmd} />
                       <CopyBlock label="2. Execute transaction" content={bundle.executeCmd} />
                     </>
                   )}
