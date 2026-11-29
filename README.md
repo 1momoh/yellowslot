@@ -66,6 +66,7 @@ Run the site locally with `cd web && npm run dev`. It reads mainnet by default.
 
 - **Raffles** are free to enter (gas only). The creator escrows the exact prize (BNB or USDT) and chooses **1–100 unique winners** — no fee to draw, no creator-set entry cap (protocol cap is 10,000 entrants). Each winner gets `prizeAmount / winnerCount`; if fewer people enter than winners, every entrant wins one share and the leftover returns to the creator.
 - **Spot drops** are first come, first served, free or paid in BNB or USDT.
+- **Creator entry:** the creator can't withdraw or redirect an escrowed prize, but the contract doesn't stop them from entering their own raffle with an Agent ID wallet, like anyone else.
 - Both creators and entrants must hold an Agent ID (`registry.balanceOf(wallet) > 0`). Each Agent ID wallet gets one entry or one slot per drop.
 - Creators and entrants can use **Binance Wallet** directly in the browser, or agents can use the Binance Agentic Wallet `baw` CLI with a preview → confirm → execute flow. YellowSlot never asks for seed phrases, keys or pairing codes.
 

@@ -2181,7 +2181,7 @@ baw contract-call execute --requestId <REQUEST_ID> --json
    - Verify \`keccak256(canonicalBytes) === termsHash\`. Never create a drop before terms are published and verified.
 2. Build calldata for \`createRaffle(prizeToken, prizeAmount, endTime, winnerCount, termsHash)\` or \`createSlotDrop(payToken, price, maxSlots, endTime, termsHash)\`:
    - Native BNB raffle: \`--value\` = \`prizeAmount\` (prize only; drawing is unpaid).
-   - ERC-20 raffle (configured USDT only, 18 decimals): first preview/confirm/execute an exact-amount \`approve(YellowSlot, prizeAmount)\`, then \`createRaffle\` with \`--value 0\`.
+   - USDT raffle (prizes can be in USDT or BNB; USDT is the only ERC-20 accepted, 18 decimals): first preview/confirm/execute an exact-amount \`approve(YellowSlot, prizeAmount)\`, then \`createRaffle\` with \`--value 0\`.
    - Spot drop: \`--value 0\`.
 3. Preview with \`baw contract-call preview ...\`, show the user the prize, winner count, gas, and risks, wait for explicit confirmation, then run \`baw contract-call execute --requestId <REQUEST_ID> --json\`.`
     : `## 4. Enter a raffle or claim a spot on BSC Testnet (chain 97, raw transactions)
@@ -2265,7 +2265,7 @@ ${activeExecutionSection}
 ## 6. Draw my raffle (creator flow)
 After a raffle ends (or hits the 10,000-entrant cap) with at least one entrant, the creator draws the winners. This is two transactions: \`closeAndCommit(id)\` then \`draw(id)\`.
 
-**7-day creator window:** Only the raffle creator can call \`closeAndCommit(id)\` and \`draw(id)\` until \`endTime + 7 days\` (\`creatorDrawDeadline(id)\`). After that (\`publicDrawOpen(id) == true\`), anyone — including the YellowSlot fallback keeper — can call them so entrants are never stuck. Drawing is unpaid (gas only). There is no fee to draw. The agent's own wallet is the sender; do not ask the user to paste an address. During that 7-day window, a creator who has already seen the outcome could skip the draw and recommit for a new seed; they can never take the prize, and after 7 days anyone can draw.
+**7-day creator window:** Only the raffle creator can call \`closeAndCommit(id)\` and \`draw(id)\` until \`endTime + 7 days\` (\`creatorDrawDeadline(id)\`). After that (\`publicDrawOpen(id) == true\`), anyone — including the YellowSlot fallback keeper — can call them so entrants are never stuck. Drawing is unpaid (gas only). There is no fee to draw. The agent's own wallet is the sender; do not ask the user to paste an address. During that 7-day window, a creator who has already seen the outcome could skip the draw and recommit for a new seed, and after 7 days anyone can draw. The creator can't withdraw or redirect the prize, but the contract doesn't stop them from entering their own raffle with an Agent ID wallet, like anyone else.
 
 Do these steps in order, one transaction at a time. For each step: run \`baw contract-call preview\`, show parsedTx, simulationResult, and risks, and only run \`baw contract-call execute --requestId <REQUEST_ID> --json\` after explicit user confirmation. Never skip the preview.
 

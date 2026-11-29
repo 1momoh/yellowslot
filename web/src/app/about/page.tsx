@@ -99,8 +99,9 @@ export default function AboutPage() {
             </p>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
               During that 7-day window, a creator who has already seen the outcome could skip the
-              draw and recommit for a new seed. They can never take the prize, and after 7 days
-              anyone can draw.
+              draw and recommit for a new seed. After 7 days anyone can draw. The creator
+              can&apos;t withdraw or redirect the prize, but the contract doesn&apos;t stop them from
+              entering their own raffle with an Agent ID wallet, like anyone else.
             </p>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>
               <strong>Three future blocks:</strong> Locking in the draw commits to 3 consecutive
