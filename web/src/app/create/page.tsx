@@ -417,7 +417,7 @@ export default function CreatePage() {
       dustLabel: dustWei > 0n ? formatTokenAmount(dustWei, selectedToken, { exact: true }) : null,
       winners: parsedWinnerCount,
     };
-  }, [parsedPrizeWei, validWinnerCount, selectedToken]);
+  }, [parsedPrizeWei, parsedWinnerCount, validWinnerCount, selectedToken]);
 
   function validateForm(): string | null {
     const t = title.trim();
