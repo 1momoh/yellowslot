@@ -7,7 +7,6 @@ import {
   ACTIVE_CHAIN,
   BSC_BLOCK_TIME_SECONDS,
   explorerTxUrl,
-  MAX_ENTRANTS,
 } from "@/lib/config";
 import { YELLOW_SLOT_ABI } from "@/lib/abi/yellowSlot";
 import {
@@ -290,17 +289,7 @@ function RaffleDetailInner() {
     currentBlock > raffle.revealDeadlineBlock;
 
   const isCreator = Boolean(
-    raffle && wallet && wallet.account.toLowerCase() === raffle.creator.toLowerCase()
-  );
-  const isReadyToCommitOrDraw = Boolean(
-    raffle &&
-      ((raffle.state === 1 &&
-        raffle.entrants > 0 &&
-        (nowSec >= raffle.endTime || raffle.entrants >= MAX_ENTRANTS)) ||
-        (raffle.state === 2 && blocksUntilDraw === 0))
-  );
-  const inCreatorGraceForVisitor = Boolean(
-    raffle && isReadyToCommitOrDraw && !raffle.publicDrawOpen && !isCreator
+    wallet && wallet.account.toLowerCase() === activeSummary.creator.toLowerCase()
   );
 
   type ActionSpec = {
@@ -515,19 +504,13 @@ function RaffleDetailInner() {
 
       <DrawWinnersPanel
         raffleId={activeSummary.id}
-        show={Boolean(
-          raffle &&
-            raffle.state !== 3 &&
-            raffle.state !== 4 &&
-            (primaryAction ||
-              inCreatorGraceForVisitor ||
-              (raffle.state === 2) ||
-              (raffle.state === 1 &&
-                raffle.entrants > 0 &&
-                (nowSec >= raffle.endTime || raffle.entrants >= MAX_ENTRANTS)))
-        )}
+        show={
+          activeSummary.state === 2 ||
+          (activeSummary.state === 1 &&
+            (primaryAction !== null || (activeSummary.entrants > 0 && status.isEnded)))
+        }
         isCreator={isCreator}
-        publicDrawOpen={Boolean(raffle?.publicDrawOpen)}
+        publicDrawOpen={activeSummary.publicDrawOpen}
         creatorDrawDeadline={activeSummary.creatorDrawDeadline}
         revealWindowExpired={revealWindowExpired}
         primaryAction={primaryAction}
